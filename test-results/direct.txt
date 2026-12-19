@@ -1,0 +1,24 @@
+Локальная сеть
+OK backup, bad password, ID, damaged ciphertext, unsafe path & size
+Локальная сеть
+OK other process
+OK other process
+OK oversized network frame rejected
+OK contact request
+OK authenticated session
+OK authenticated session
+IP path true
+IP path true
+OK initial message
+OK read receipt
+OK edit delivered
+OK edited
+OK incoming attachment
+OK encrypted DB, replay, tombstone, exact streamed attachment and encrypted storage
+OK deleted & file acknowledged
+OK disconnect
+OK queued while offline
+OK offline queue drained
+OK same identity after restart, message received
+OK finished
+PASS direct

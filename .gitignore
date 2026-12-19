@@ -1,0 +1,26 @@
+# Rust and Windows build artifacts
+/target/
+*.pdb
+*.exe
+*.msi
+*.dll
+*.log
+*.zip
+/.vs/
+Thumbs.db
+Desktop.ini
+
+# Local identities, chats and backup files
+PeerTalkData/
+**/files/
+*.db
+*.db-*
+*.sqlite*
+*.dpapi
+*.ptbackup
+*.pem
+*.key
+.env
+.env.*
+installed.ini
+relay.toml

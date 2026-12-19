@@ -1,0 +1,16 @@
+# iroh-relay 1.7.0. Замените домен, пути и оба открытых ключа.
+enable_relay = true
+enable_quic_addr_discovery = true
+enable_metrics = false
+http_bind_addr = "127.0.0.1:3340"
+relay_urls = ["https://relay.example.org/"]
+min_protocol_version = "iroh-relay-v3"
+access.allowlist = ["REPLACE_WITH_FIRST_PUBLIC_KEY_HEX", "REPLACE_WITH_SECOND_PUBLIC_KEY_HEX"]
+
+[tls]
+https_bind_addr = "0.0.0.0:443"
+quic_bind_addr = "0.0.0.0:7842"
+hostname = "relay.example.org"
+cert_mode = "Manual"
+manual_cert_path = "/etc/iroh/fullchain.pem"
+manual_key_path = "/etc/iroh/privkey.pem"

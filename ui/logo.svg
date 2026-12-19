@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="132" viewBox="0 0 132 132"><defs>
+<linearGradient id="m" x2="0%" y2="100%"><stop stop-color="#cbe68c"/><stop offset=".53" stop-color="#9ac75d"/><stop offset="1" stop-color="#6ca23f"/></linearGradient>
+<linearGradient id="s" x2="0%" y2="100%"><stop stop-color="#ffa3ae"/><stop offset=".52" stop-color="#f8768b"/><stop offset="1" stop-color="#e54d6b"/></linearGradient>
+</defs>
+<g stroke-linecap="round" stroke-linejoin="round">
+<path d="M24 76 Q6 64 6 45 C6 22 28 8 54 9 C80 9 99 25 99 47 C99 70 76 87 47 83 Q35 94 13 95 Q23 86 24 76Z" fill="url(#m)" stroke="#598531" stroke-width="3.3"/>
+<path d="M14 39 C23 7 72 5 91 34 Q54 19 14 44" fill="#fff" opacity=".38"/>
+<g fill="#365121"><ellipse cx="31" cy="45" rx="4" ry="6"/><ellipse cx="58" cy="45" rx="4" ry="6"/></g>
+<path d="M38 55 Q44 62 51 55" fill="none" stroke="#365121" stroke-width="3.6"/>
+<path d="M101 51 C117 55 126 65 126 81 Q127 99 111 108 L119 121 Q104 121 94 114 C70 119 49 104 49 84 C49 64 69 48 88 50Z" fill="url(#s)" stroke="#fff" stroke-width="8"/>
+<path d="M101 51 C117 55 126 65 126 81 Q127 99 111 108 L119 121 Q104 121 94 114 C70 119 49 104 49 84 C49 64 69 48 88 50Z" fill="url(#s)" stroke="#bf405a" stroke-width="3"/>
+<path d="M57 77 Q66 46 103 56 Q118 61 120 74 Q89 61 57 77" fill="#fff" opacity=".36"/>
+<path d="M89 54 Q78 44 82 35 Q95 36 97 51 Q103 36 117 40 Q112 55 96 56Z" fill="#8ac255" stroke="#578c39" stroke-width="2.4"/>
+<g fill="#fff8ea"><circle cx="70" cy="85" r="5"/><circle cx="87" cy="85" r="5"/><circle cx="104" cy="85" r="5"/></g></g></svg>

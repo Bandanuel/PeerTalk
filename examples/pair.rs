@@ -1,0 +1,336 @@
+//! Test runner using isolated profiles and two independent Windows processes.
+#![allow(dead_code)]
+#[path = "../src/db.rs"]
+mod db;
+#[path = "../src/net.rs"]
+mod net;
+#[path = "../src/sound.rs"]
+mod sound;
+#[path = "../src/vault.rs"]
+mod vault;
+#[path = "../src/video.rs"]
+mod video;
+use anyhow::{Context, Result, ensure};
+use db::*;
+use iroh::EndpointAddr;
+use net::*;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+use tokio::time::{sleep, timeout};
+use vault::*;
+const MARK: &str = "PT_7F_DB_Незашифрованный_текст_38917";
+const FILE: &str = "voice-test-payload-8175691";
+async fn until(cond: impl Fn() -> bool, step: &str) -> Result<()> {
+    let start = Instant::now();
+    while !cond() {
+        ensure!(start.elapsed() < Duration::from_secs(90), "Timeout: {step}");
+        sleep(Duration::from_millis(90)).await;
+    }
+    println!("OK {step}");
+    Ok(())
+}
+fn write(dir: &Path, name: &str, data: &str) -> Result<()> {
+    let tmp = dir.join(format!("{name}.tmp"));
+    fs::write(&tmp, data)?;
+    fs::rename(tmp, dir.join(name))?;
+    Ok(())
+}
+async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
+    let a = role == "a";
+    let other = if a { "b" } else { "a" };
+    let mut db = Db::load(&dir.join(&role))?;
+    let me = db.id();
+    let id = display(me);
+    ensure!(parse(&id)? == me);
+    ensure!(parse(&(id.clone() + "A")).is_err());
+    let mut p = db.profile.clone();
+    p.lan_only = mode == "direct" || mode == "lan";
+    p.lan = mode == "lan";
+    p.name = role.clone();
+    db.configure(p)?;
+    if a {
+        let saved = Backup {
+            seed: db.keys.secret.to_bytes(),
+            name: "a".into(),
+            avatar: String::new(),
+        }
+        .export("unittest-1-2-3")?;
+        ensure!(Backup::import(&saved, "unittest-1-2-x").is_err());
+        ensure!(Backup::import(&saved, "unittest-1-2-3")?.seed == db.keys.secret.to_bytes());
+        let mut bad = seal(&db.keys.key, "test", b"abc")?;
+        bad[30] ^= 1;
+        ensure!(open(&db.keys.key, "test", &bad).is_err());
+        let mut b = Body::new("file".into());
+        b.file = "../abc".into();
+        ensure!(b.check().is_err());
+        b.file = "".into();
+        b.size = MAX_FILE + 1;
+        ensure!(b.check().is_err());
+        println!("OK backup, bad password, ID, damaged ciphertext, unsafe path & size");
+    }
+    let core = Core::new(db, |e| match e {
+        Event::Network(s) => println!("{s}"),
+        Event::Error(s) => println!("error: {s}"),
+        _ => (),
+    });
+    let ep = start_with(core.clone(), mode == "relay").await?;
+    if mode == "relay" || mode == "public" {
+        timeout(Duration::from_secs(32), ep.online())
+            .await
+            .context("Relay offline")?
+    }
+    let addr = ep.addr();
+    let extra = if mode == "direct" {
+        addr.ip_addrs()
+            .find(|ip| ip.is_ipv4())
+            .context("No IPv4")?
+            .to_string()
+    } else if mode == "relay" {
+        addr.relay_urls()
+            .next()
+            .context("No home relay")?
+            .to_string()
+    } else {
+        "-".into()
+    };
+    write(&dir, &format!("{role}.addr"), &format!("{id} {extra}"))?;
+    let remote = dir.join(format!("{other}.addr"));
+    until(|| remote.exists(), "other process").await?;
+    let text = fs::read_to_string(remote)?;
+    let (peer, route) = text.split_once(' ').unwrap();
+    let pk = parse(peer)?;
+    if mode == "direct" || mode == "relay" {
+        let addr = EndpointAddr::new(pk);
+        let addr = if mode == "direct" {
+            addr.with_ip_addr(route.parse()?)
+        } else {
+            addr.with_relay_url(route.parse().map_err(|_| anyhow::anyhow!("relay URL"))?)
+        };
+        core.routes
+            .lock()
+            .unwrap()
+            .insert(peer.into(), addr.clone());
+        if a {
+            let conn = timeout(Duration::from_secs(15), ep.connect(addr, b"peertalk/1")).await??;
+            let (mut s, _) = conn.open_bi().await?;
+            s.write_all(&u32::MAX.to_be_bytes()).await?;
+            s.finish()?;
+            timeout(Duration::from_secs(7), conn.closed()).await?;
+            ensure!(core.db().contacts.is_empty());
+            println!("OK oversized network frame rejected");
+        }
+    }
+    if a {
+        core.db().add(peer)?;
+        core.wake(peer)
+    } else {
+        until(
+            || core.db().status(peer) == Some(Status::Incoming),
+            "contact request",
+        )
+        .await?;
+        core.update(peer, Status::Friend)?
+    }
+    until(|| core.online(peer).is_some(), "authenticated session").await?;
+    let path = core
+        .online(peer)
+        .unwrap()
+        .conn
+        .paths()
+        .iter()
+        .any(|p| p.is_ip());
+    println!("IP path {path}");
+    if mode == "direct" {
+        ensure!(path)
+    } else if mode == "relay" {
+        ensure!(!path)
+    }
+    if a {
+        let mut b = Body::new(MARK.into());
+        core.db().record(peer, &b, true, "")?;
+        core.wake(peer);
+        until(
+            || core.db().get(peer, &b.uid, true).unwrap().unwrap().state == 2,
+            "read receipt",
+        )
+        .await?;
+        b.rev += 1;
+        b.text = "edit".into();
+        core.db().record(peer, &b, true, "")?;
+        core.wake(peer);
+        until(
+            || core.db().get(peer, &b.uid, true).unwrap().unwrap().state == 2,
+            "edited",
+        )
+        .await?;
+        b.rev += 1;
+        b.text.clear();
+        b.deleted = true;
+        core.db().record(peer, &b, true, "")?;
+        core.wake(peer);
+        let data = FILE.repeat(10000);
+        core.db().attach(
+            peer,
+            "sample.txt".into(),
+            false,
+            data.len() as u64,
+            data.as_bytes(),
+        )?;
+        core.wake(peer);
+        until(
+            || core.db().count(peer, true, 0).unwrap() == 0 && dir.join("received").exists(),
+            "deleted & file acknowledged",
+        )
+        .await?;
+        until(|| core.online(peer).is_none(), "disconnect").await?;
+        core.db()
+            .record(peer, &Body::new("offline message".into()), true, "")?;
+        core.wake(peer);
+        write(&dir, "queued", "")?;
+        until(
+            || core.db().count(peer, true, 0).unwrap() == 0,
+            "offline queue drained",
+        )
+        .await?;
+        write(&dir, "done", "")?;
+    } else {
+        until(
+            || {
+                core.db()
+                    .history(peer, 1, "")
+                    .unwrap()
+                    .iter()
+                    .any(|x| x.body.text == MARK)
+            },
+            "initial message",
+        )
+        .await?;
+        let b = core.db().history(peer, 1, "")?.pop().unwrap().body;
+        ensure!(!core.db().record(peer, &b, false, "")?);
+        ensure!(
+            !fs::read(dir.join("b/peertalk.db"))?
+                .windows(MARK.len())
+                .any(|w| w == MARK.as_bytes())
+        );
+        core.db().read(peer)?;
+        core.wake(peer);
+        until(
+            || {
+                core.db()
+                    .history(peer, 1, "")
+                    .unwrap()
+                    .iter()
+                    .any(|x| x.body.text == "edit")
+            },
+            "edit delivered",
+        )
+        .await?;
+        core.db().read(peer)?;
+        core.wake(peer);
+        until(
+            || core.db().history(peer, 4, "").unwrap().len() == 2,
+            "incoming attachment",
+        )
+        .await?;
+        let es = core.db().history(peer, 4, "")?;
+        ensure!(es[0].body.deleted);
+        let mut data = Vec::new();
+        core.db().extract(&es[1], &mut data)?;
+        ensure!(data == FILE.repeat(10000).as_bytes());
+        ensure!(
+            !fs::read(core.db().file(&es[1].token))?
+                .windows(FILE.len())
+                .any(|w| w == FILE.as_bytes())
+        );
+        println!(
+            "OK encrypted DB, replay, tombstone, exact streamed attachment and encrypted storage"
+        );
+        write(&dir, "received", "")?;
+        sleep(Duration::from_millis(450)).await;
+        ep.close().await;
+        return Ok(());
+    }
+    ep.close().await;
+    Ok(())
+}
+async fn restart(dir: PathBuf, mode: String) -> Result<()> {
+    until(|| dir.join("queued").exists(), "queued while offline").await?;
+    let db = Db::load(&dir.join("b"))?;
+    ensure!(fs::read_to_string(dir.join("b.addr"))?.starts_with(&display(db.id())));
+    let peer = db.contacts.keys().next().unwrap().clone();
+    ensure!(db.history(&peer, 5, "")?.len() == 2);
+    let c = Core::new(db, |_| {});
+    let line = fs::read_to_string(dir.join("a.addr"))?;
+    let route = line.split_once(' ').unwrap().1;
+    let addr = EndpointAddr::new(parse(&peer)?);
+    if mode == "direct" {
+        c.routes
+            .lock()
+            .unwrap()
+            .insert(peer.clone(), addr.clone().with_ip_addr(route.parse()?));
+    }
+    if mode == "relay" {
+        c.routes
+            .lock()
+            .unwrap()
+            .insert(peer.clone(), addr.with_relay_url(route.parse().unwrap()));
+    }
+    let ep = start_with(c.clone(), mode == "relay").await?;
+    until(
+        || {
+            c.db()
+                .history(&peer, 1, "")
+                .unwrap()
+                .iter()
+                .any(|x| x.body.text == "offline message")
+        },
+        "same identity after restart, message received",
+    )
+    .await?;
+    until(|| dir.join("done").exists(), "finished").await?;
+    ep.close().await;
+    Ok(())
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    let dir = PathBuf::from(
+        args.next()
+            .context("pair <new test directory> direct|lan|relay|public")?,
+    );
+    let mode = args.next().unwrap_or("direct".into());
+    if let Some(role) = args.next() {
+        return if role == "restart" {
+            restart(dir, mode).await
+        } else {
+            side(dir, role, mode).await
+        };
+    }
+    fs::create_dir(&dir)?;
+    let run = |role: &str| {
+        Command::new(env::current_exe().unwrap())
+            .arg(&dir)
+            .arg(&mode)
+            .arg(role)
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+    };
+    let mut b = run("b")?;
+    let mut a = run("a")?;
+    if !b.wait()?.success() {
+        let _ = a.kill();
+        anyhow::bail!("receiver failed")
+    }
+    let mut b = run("restart")?;
+    ensure!(
+        a.wait()?.success() && b.wait()?.success(),
+        "sender or restart failed"
+    );
+    println!("PASS {mode}");
+    Ok(())
+}

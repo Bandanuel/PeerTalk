@@ -1,0 +1,85 @@
+export component Label inherits Text {
+    font-size: 14px; color: #36412e; vertical-alignment: center;
+    overflow: elide;
+}
+export component Glyph inherits Image {
+    in property <color> ink: #56723e;
+    width: 18px; height: 18px; colorize: ink;
+}
+export component Rule inherits Rectangle { height: 1px; background: #d9e1ce; }
+export component Button inherits Rectangle {
+    in property <string> title;
+    in property <image> icon;
+    in property <bool> berry;
+    in property <bool> green;
+    in property <bool> flat;
+    in property <bool> bold: green || berry;
+    in property <bool> enabled: true;
+    in property <length> size: 14px;
+    property <color> ink: !enabled ? #a2a898 : berry || green ? #ffffff : #456333;
+    callback clicked;
+    accessible-role: button; accessible-label: title; accessible-action-default => { if root.enabled {root.clicked();} }
+    height: 34px; min-width: inner.min-width + 16px; preferred-width: inner.preferred-width + 24px;
+    border-radius: 5px; border-width: 1px;
+    border-color: !enabled ? #dce2d7 : flat && !touch.has-hover ? transparent : berry ? #c64662 : green ? #5d863b : touch.has-hover ? #9db885 : #c0ceb1;
+    background: !enabled ? #eff1eb : touch.pressed ? (berry ? #ca4162 : green ? #5c8737 : #dceacf) :
+        berry ? (touch.has-hover ? @linear-gradient(180deg,#ff859f,#e34e70) : @linear-gradient(180deg,#f87c94,#da4867)) :
+        green ? (touch.has-hover ? @linear-gradient(180deg,#97c466,#689845) : @linear-gradient(180deg,#87b759,#608e3c)) :
+        touch.has-hover ? #ebf5de : flat ? transparent : @linear-gradient(180deg,#ffffff,#f0f5e8);
+    if !root.flat && !touch.pressed: Rectangle {x:2px; y:1px; height:1px; width:parent.width - 4px; background:#ffffff60;}
+    inner := HorizontalLayout {cross-axis-alignment:center;
+        alignment:center; spacing: 7px;
+        if root.icon.width>0: Glyph { source:root.icon; ink:root.ink; }
+        if root.title!="": Label { text:root.title; color:root.ink; font-size:root.size; font-weight:root.bold?600:400; }
+    }
+    touch:=TouchArea { enabled:root.enabled; mouse-cursor:pointer; clicked=>{root.clicked();} }
+}
+export component Field inherits Rectangle {
+    in-out property <string> value <=> entry.text;
+    in property <string> hint;
+    in property <bool> search;
+    in property <bool> secret;
+    callback enter;
+    callback edited;
+    height:35px; min-width:80px; border-radius:5px;
+    border-width:1px; border-color:entry.has-focus?#89af53:#c6d1ba; background:white;
+    forward-focus:entry;
+    if search: Glyph { x:10px;source:@image-url("search.svg");width:16px;height:16px;ink:#86967a; }
+    entry:=TextInput {
+        x:root.search?34px:11px;width:parent.width - self.x - (root.search?29px:10px); height:parent.height - 4px;
+        vertical-alignment:center; font-size:14px; single-line:true;
+        color:#323e2e; input-type:root.secret?password:text; selection-background-color:#729b46;
+        accepted=>{root.enter();} edited=>{root.edited();}
+    }
+    if root.value=="": Label {x:entry.x;width:entry.width; text:root.hint;color:#899582;font-size:14px;}
+    if root.search && root.value!="": Button {x:parent.width - 29px;flat:true;width:27px;height:27px;icon:@image-url("close.svg");clicked=>{root.value="";root.edited();}}
+}
+export component Face inherits Rectangle {
+    in property <image> avatar;
+    in property <string> initial;
+    in property <bool> online;
+    in property <bool> me;
+    in property <bool> dot: true;
+    width:44px;height:44px;border-radius:8px; background:white;border-width:1px;border-color:#bccda6;
+    Rectangle {
+        x:3px;y:3px;width:parent.width - 6px;height:parent.height - 6px;clip:true;border-radius:5px;
+        background:root.me?@linear-gradient(150deg,#d5eba6,#a7ca70):@linear-gradient(150deg,#ffe4e5,#ffc4ce);
+        if root.avatar.width==0 && root.me: Glyph {source:@image-url("person.svg");width:parent.width * 0.7;height:self.width;ink:#547b36;}
+        if root.avatar.width==0 && !root.me: Label {font-size:parent.height * 0.54;font-weight:600;text:root.initial;color:#a63d55;horizontal-alignment:center;}
+        if root.avatar.width>0: Image {source:root.avatar;image-fit:cover;}
+    }
+    if root.dot: Rectangle {width:13px;height:13px;x:parent.width - 11px;y:parent.height - 11px;border-width:2px;border-color:#fff;border-radius:7px;background:root.online?#7ab944:#b2baab;}
+}
+export component Check inherits Rectangle {
+    in property <string> caption;
+    in-out property <bool> value;
+    height:29px;
+    HorizontalLayout {cross-axis-alignment:center;spacing:9px;
+        Rectangle {width:17px;height:17px;border-radius:3px;border-width:1px;border-color:root.value?#6a9645:#bdc7b5;background:root.value?#80ad50:#fff;
+            Label {text:root.value?"✓":"";font-weight:700;color:white;horizontal-alignment:center;font-size:13px;}
+        }
+        Label {text:root.caption;}
+    }
+    TouchArea {mouse-cursor:pointer;clicked=>{root.value=!root.value;}}
+}
+

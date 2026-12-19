@@ -1,0 +1,95 @@
+//! Windows camera. The caller has already explicitly started or accepted a video call.
+use crate::net::{Event, Shared};
+use anyhow::{Context, Result, ensure};
+use image::{ImageDecoder, ImageReader};
+use iroh::endpoint::Connection;
+use std::{io::Cursor, time::Duration};
+use windows::{
+    Graphics::Imaging::BitmapSize,
+    Media::{
+        Capture::{Frames::*, *},
+        MediaProperties::MediaEncodingSubtypes,
+    },
+    Storage::Streams::{Buffer, DataReader},
+    Win32::System::WinRT::*,
+};
+pub const W: u32 = 320;
+pub const H: u32 = 180;
+const MAX: usize = 64 * 1024;
+pub fn jpg(rgb: &[u8]) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 65).encode(
+        rgb,
+        W,
+        H,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(bytes)
+}
+pub fn read_jpg(bytes: &[u8]) -> Result<Vec<u8>> {
+    ensure!(bytes.len() <= MAX, "Лимит кадра");
+    let d =
+        ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg).into_decoder()?;
+    ensure!(d.dimensions() == (W, H), "Неверный размер кадра");
+    Ok(image::DynamicImage::from_decoder(d)?.into_rgb8().into_raw())
+}
+pub fn camera(
+    c: Shared,
+    id: String,
+    nonce: [u8; 8],
+    conn: Connection,
+    handle: tokio::runtime::Handle,
+) {
+    let _=std::thread::Builder::new().name("video".into()).spawn(move||{
+  if unsafe{RoInitialize(RO_INIT_MULTITHREADED)}.is_err(){c.notice("Камера недоступна");return}
+  let result=(||->Result<()>{
+   let m=MediaCapture::new()?;let settings=MediaCaptureInitializationSettings::new()?;
+   settings.SetStreamingCaptureMode(StreamingCaptureMode::Video)?;
+   settings.SetMemoryPreference(MediaCaptureMemoryPreference::Cpu)?;
+   settings.SetSharingMode(MediaCaptureSharingMode::SharedReadOnly)?;
+   m.InitializeWithSettingsAsync(&settings)?.join()?;
+   let source=m.FrameSources()?.into_iter().filter_map(|pair|pair.Value().ok()).find(|x|x.Info().and_then(|i|i.SourceKind()).ok()==Some(MediaFrameSourceKind::Color)).context("Нет камеры")?;
+   let reader=m.CreateFrameReaderWithSubtypeAndSizeAsync(&source,&MediaEncodingSubtypes::Bgra8()?,BitmapSize{Width:W,Height:H})?.join()?;
+   ensure!(reader.StartAsync()?.join()?==MediaFrameReaderStartStatus::Success,"Ошибка камеры");
+   let buf=Buffer::Create(W*H*4)?;let mut data=vec![0;(W*H*4)as usize];
+   while c.sound.video_allowed(&id,&nonce){
+    std::thread::sleep(Duration::from_millis(100));
+    let Ok(frame)=reader.TryAcquireLatestFrame() else{continue};
+    let bitmap=frame.VideoMediaFrame()?.SoftwareBitmap()?;
+    bitmap.CopyToBuffer(&buf)?;
+    DataReader::FromBuffer(&buf)?.ReadBytes(&mut data)?;
+    bitmap.Close()?;frame.Close()?;
+    let mut rgb=Vec::with_capacity((W*H*3)as usize);
+    for pixel in data.chunks_exact(4){rgb.extend([pixel[2],pixel[1],pixel[0]]);}
+    let jpeg=jpg(&rgb)?;
+    if jpeg.len()>MAX||!c.sound.video_allowed(&id,&nonce){continue}
+    handle.block_on(async{
+     tokio::time::timeout(Duration::from_secs(2),async{
+      let mut stream=conn.open_uni().await?;
+      stream.write_all(&nonce).await?;stream.write_all(&jpeg).await?;stream.finish()?;
+      let _=stream.stopped().await;Ok::<_,anyhow::Error>(())
+     }).await?
+    })?;
+   }
+   reader.StopAsync()?.join()?;reader.Close()?;m.Close()?;Ok(())
+  })();
+  unsafe{RoUninitialize()}
+  if result.is_err() && c.sound.video_allowed(&id,&nonce){c.notice("Нет видеопотока. Проверьте камеру и разрешения Windows. Звук остаётся включён.")}
+ });
+}
+pub async fn incoming(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
+    let mut last = std::time::Instant::now() - Duration::from_secs(1);
+    loop {
+        let mut stream = conn.accept_uni().await?;
+        let mut nonce = [0; 8];
+        tokio::time::timeout(Duration::from_secs(4), stream.read_exact(&mut nonce)).await??;
+        if !c.sound.video_allowed(id, &nonce) || last.elapsed() < Duration::from_millis(67) {
+            continue;
+        }
+        let data = tokio::time::timeout(Duration::from_secs(4), stream.read_to_end(MAX)).await??;
+        last = std::time::Instant::now();
+        if let Ok(rgb) = read_jpg(&data) {
+            (c.emit)(Event::Video(rgb))
+        }
+    }
+}
