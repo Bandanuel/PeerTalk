@@ -1,8 +1,11 @@
 [package]
 name = "peertalk"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "GPL-3.0-only"
+[features]
+ui-audit = []
+
 [dependencies]
 anyhow = "1"
 cpal = "0.16"
@@ -24,7 +27,7 @@ getrandom = "0.3"
 zeroize = "1"
 rfd = {version="0.15", default-features=false}
 image = {version="0.25",default-features=false,features=["png","jpeg"]}
-arboard = {version="3",default-features=false}
+arboard = {version="3",default-features=false,features=["image-data"]}
 chrono = {version="0.4",default-features=false,features=["clock"]}
 windows-sys = {version="0.61",features=["Win32_Security_Cryptography","Win32_Foundation","Win32_System_Registry","Win32_UI_WindowsAndMessaging","Win32_Media_Audio","Win32_Media_Multimedia","Win32_System_Threading","Win32_Security","Win32_System_Memory"]}
 [build-dependencies]

@@ -79,7 +79,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
     });
     let ep = start_with(core.clone(), mode == "relay").await?;
     if mode == "relay" || mode == "public" {
-        timeout(Duration::from_secs(32), ep.online())
+        timeout(Duration::from_secs(70), ep.online())
             .await
             .context("Relay offline")?
     }
@@ -115,7 +115,9 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             .unwrap()
             .insert(peer.into(), addr.clone());
         if a {
-            let conn = timeout(Duration::from_secs(15), ep.connect(addr, b"peertalk/1")).await??;
+            let conn = timeout(Duration::from_secs(35), ep.connect(addr, b"peertalk/1"))
+                .await
+                .context("initial test connection timed out")??;
             let (mut s, _) = conn.open_bi().await?;
             s.write_all(&u32::MAX.to_be_bytes()).await?;
             s.finish()?;

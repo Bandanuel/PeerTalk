@@ -37,6 +37,7 @@ enum Reply {
     Ready,
     Profile(String, String, bool),
     Wait,
+    Declined,
 }
 #[derive(Clone)]
 pub struct Link {
@@ -56,6 +57,11 @@ pub struct Core {
     db: Mutex<Db>,
     pub links: Mutex<HashMap<String, Link>>,
     dial: Notify,
+    retry: Notify,
+    pub delivered: Mutex<HashSet<String>>,
+    transfers: Mutex<HashMap<String, (String, u64, Arc<Notify>)>>,
+    diag: PathBuf,
+    logs: Mutex<()>,
     connecting: Mutex<HashSet<String>>,
     pub sound: Audio,
     pub emit: Box<dyn Fn(Event) + Send + Sync>,
@@ -66,6 +72,11 @@ pub type Shared = Arc<Core>;
 impl Core {
     pub fn new(db: Db, emit: impl Fn(Event) + Send + Sync + 'static) -> Shared {
         Arc::new(Self {
+            diag: db.dir.join("diagnostics.log"),
+            logs: Default::default(),
+            retry: Notify::new(),
+            delivered: Default::default(),
+            transfers: Default::default(),
             db: Mutex::new(db),
             emit: Box::new(emit),
             links: Default::default(),
@@ -83,9 +94,53 @@ impl Core {
         (self.emit)(Event::Refresh)
     }
     pub fn notice(&self, s: impl Into<String>) {
+        self.log("BACKGROUND_NOTICE");
         (self.emit)(Event::Error(s.into()))
     }
-    pub fn state(&self, s: &str) {
+    pub async fn wait_retry(&self) {
+        tokio::select! {_=sleep(Duration::from_secs(20))=>(),_=self.retry.notified()=>()}
+    }
+    pub fn retry(&self) {
+        self.retry.notify_one();
+        self.dial.notify_one();
+    }
+    pub fn log(&self, event: &'static str) {
+        use std::io::Write;
+        let _lock = self.logs.lock().unwrap();
+        let reset = self.diag.metadata().is_ok_and(|m| m.len() > 32768);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(!reset)
+            .truncate(reset)
+            .open(&self.diag)
+        {
+            let _ = writeln!(f, "{} {event}", chrono::Utc::now().format("%FT%TZ"));
+        }
+    }
+    pub fn transfer(&self, id: &str) -> Option<(String, u64)> {
+        self.transfers
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|(uid, pct, _)| (uid.clone(), *pct))
+    }
+    pub fn cancel(&self, id: &str, uid: &str) -> Result<()> {
+        self.db().cancel_attachment(id, uid)?;
+        if let Some((current, _, signal)) = self.transfers.lock().unwrap().get(id) {
+            if current == uid {
+                signal.notify_one();
+            }
+        }
+        self.changed();
+        self.wake(id);
+        Ok(())
+    }
+    pub fn state(&self, s: &'static str) {
+        if self.network.lock().unwrap().as_str() == s {
+            return;
+        }
+        self.log(s);
         *self.network.lock().unwrap() = s.into();
         (self.emit)(Event::Network(s.into()))
     }
@@ -112,6 +167,7 @@ impl Core {
     }
     pub fn update(&self, id: &str, status: Status) -> Result<()> {
         self.db().change(id, status)?;
+        self.delivered.lock().unwrap().remove(id);
         self.drop_peer(id);
         self.wake(id);
         self.changed();
@@ -156,6 +212,27 @@ pub fn builder(db: &Db) -> Result<iroh::endpoint::Builder> {
     Ok(b.secret_key(db.keys.secret.clone())
         .alpns(vec![ALPN.to_vec()]))
 }
+pub fn relay_status(
+    connected: bool,
+    denied: bool,
+    incompatible: bool,
+    error: bool,
+    elapsed: Duration,
+) -> &'static str {
+    if connected {
+        "Relay подключён"
+    } else if denied {
+        "Relay отказал в доступе"
+    } else if incompatible {
+        "Несовместимая версия relay"
+    } else if error {
+        "Ошибка связи с relay"
+    } else if elapsed >= Duration::from_secs(15) {
+        "Долгое подключение к relay…"
+    } else {
+        "Поиск ретранслятора…"
+    }
+}
 pub async fn start(core: Shared) -> Result<Endpoint> {
     start_with(core, false).await
 }
@@ -182,22 +259,37 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
         tokio::spawn(async move {
             let mut watch = e.home_relay_status();
             let mut states = watch.get();
+            let mut since = Instant::now();
             let mut connected = false;
+            let mut probe = Instant::now();
             loop {
                 let now = states.iter().any(|s| s.is_connected());
-                if now != connected {
-                    connected = now;
-                    c.state(if now {
-                        "Relay подключён"
-                    } else {
-                        "Relay недоступен"
-                    });
+                if connected && !now {
+                    since = Instant::now();
+                    probe = since;
                 }
+                if now && !connected {
+                    c.dial.notify_one();
+                }
+                connected = now;
+                c.state(relay_status(
+                    now,
+                    states.iter().any(|s| s.auth_denied_reason().is_some()),
+                    states.iter().any(|s| s.is_protocol_incompatible()),
+                    states.iter().any(|s| s.last_error().is_some()),
+                    since.elapsed(),
+                ));
                 states = tokio::select! {
-                 change=watch.updated()=>match change{Ok(v)=>v,Err(_)=>break},
-                 _=sleep(Duration::from_secs(15)),if !now=>{c.state("Relay недоступен");match watch.updated().await{Ok(v)=>v,Err(_)=>break}},
-                 _=e.closed()=>break
-                }
+                    change=watch.updated()=>match change {Ok(v)=>v,Err(_)=>break},
+                    _=sleep(Duration::from_secs(15).saturating_sub(since.elapsed())),if !now && since.elapsed()<Duration::from_secs(15)=>watch.get(),
+                    _=sleep(Duration::from_secs(30).saturating_sub(probe.elapsed())),if !now && !states.iter().any(|s|s.auth_denied_reason().is_some()||s.is_protocol_incompatible())=>{
+                        probe=Instant::now();
+                        c.log("RELAY_RECHECK");
+                        e.network_change().await;
+                        watch.get()
+                    },
+                    _=e.closed()=>break
+                };
             }
         });
     }
@@ -255,9 +347,18 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
                         c.connecting.lock().unwrap().remove(&id);
                         return;
                     }
-                    let result = timeout(Duration::from_secs(14), e.connect(addr, ALPN)).await;
+                    let result = timeout(
+                        Duration::from_secs(if local { 14 } else { 35 }),
+                        e.connect(addr, ALPN),
+                    )
+                    .await;
                     drop(permit);
                     c.connecting.lock().unwrap().remove(&id);
+                    if result.is_err() {
+                        c.log("DIAL_TIMEOUT");
+                    } else if matches!(&result, Ok(Err(_))) {
+                        c.log("DIAL_FAILED");
+                    }
                     if let Ok(Ok(conn)) = result {
                         if conn.remote_id() == pk {
                             let _ = session(c, conn, true).await;
@@ -267,7 +368,7 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
                     }
                 });
             }
-            tokio::select! {_=sleep(Duration::from_secs(20)),if !core.db().contacts.is_empty()=>(),_=core.dial.notified()=>(),_=e.closed()=>break}
+            tokio::select! {_=sleep(Duration::from_secs(20)),if !core.db().contacts.is_empty()=>(),_=core.dial.notified()=>(),_=core.retry.notified()=>{e.network_change().await;},_=e.closed()=>break}
         }
     });
     Ok(ep)
@@ -303,7 +404,8 @@ fn register(c: &Core, id: &str, name: String, avatar: String, accepted: bool) ->
     let mut db = c.db();
     let old = db.contacts.get(id);
     ensure!(
-        old.as_ref().is_none_or(|x| x.status != Status::Blocked),
+        old.as_ref()
+            .is_none_or(|x| !matches!(x.status, Status::Blocked | Status::Declined)),
         "Заблокирован"
     );
     if old.is_none() {
@@ -316,12 +418,12 @@ fn register(c: &Core, id: &str, name: String, avatar: String, accepted: bool) ->
             "Слишком много запросов"
         )
     }
-    let new = old.is_none();
+    let new = old.is_none_or(|o| o.status == Status::Rejected);
     let status = match old.map(|x| x.status) {
         Some(Status::Friend) => Status::Friend,
         Some(Status::Pending) if accepted => Status::Friend,
+        None | Some(Status::Rejected) => Status::Incoming,
         Some(s) => s,
-        None => Status::Incoming,
     };
     let verified = old.is_some_and(|o| o.verified);
     let duplicate_name = old.is_none() && db.contacts.values().any(|x| x.name == name);
@@ -366,8 +468,24 @@ async fn handshake(c: &Core, conn: &Connection, id: &str, outbound: bool) -> Res
         )
         .await?;
         s.finish()?;
-        if let Reply::Profile(name, avatar, accepted) = recv(&mut r).await? {
-            return register(c, id, name, avatar, accepted);
+        match recv(&mut r).await? {
+            Reply::Profile(name, avatar, accepted) => {
+                return register(c, id, name, avatar, accepted);
+            }
+            Reply::Wait => {
+                if c.delivered.lock().unwrap().insert(id.to_owned()) {
+                    c.changed();
+                }
+            }
+            Reply::Declined => {
+                let mut db = c.db();
+                if db.status(id) == Some(Status::Pending) {
+                    db.change(id, Status::Rejected)?;
+                    drop(db);
+                    c.changed();
+                }
+            }
+            _ => {}
         }
     } else {
         let (mut s, mut r) = conn.accept_bi().await?;
@@ -377,7 +495,19 @@ async fn handshake(c: &Core, conn: &Connection, id: &str, outbound: bool) -> Res
             accepted,
         } = recv(&mut r).await?
         {
-            let ok = register(c, id, name, avatar, accepted)?;
+            if c.db().status(id) == Some(Status::Declined) {
+                send(&mut s, &Reply::Declined).await?;
+                s.finish()?;
+                let _ = s.stopped().await;
+                return Ok(false);
+            }
+            let ok = register(
+                c,
+                id,
+                name,
+                avatar,
+                accepted || status == Some(Status::Pending),
+            )?;
             if ok {
                 send(&mut s, &Reply::Profile(p.name, p.avatar, true)).await?
             } else {
@@ -494,7 +624,7 @@ async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) ->
             if let Some(e) = &e {
                 if e.own && !e.body.file.is_empty() {
                     match recv(&mut r).await? {
-                        Reply::Ready => send_file(c, e, &mut s).await?,
+                        Reply::Ready => transfer(c, id, e, &mut s).await?,
                         Reply::Ok => {
                             c.db().ack(id, &e.body.uid, e.body.rev, true, 1)?;
                             c.changed();
@@ -524,7 +654,40 @@ async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) ->
         .await??;
     }
 }
-async fn send_file(c: &Core, e: &Entry, s: &mut SendStream) -> Result<()> {
+struct Progress<'a>(&'a Core, &'a str, Arc<Notify>);
+impl Drop for Progress<'_> {
+    fn drop(&mut self) {
+        let mut transfers = self.0.transfers.lock().unwrap();
+        if transfers
+            .get(self.1)
+            .is_some_and(|t| Arc::ptr_eq(&t.2, &self.2))
+        {
+            transfers.remove(self.1);
+            drop(transfers);
+            self.0.changed();
+        }
+    }
+}
+async fn transfer(c: &Core, id: &str, e: &Entry, s: &mut SendStream) -> Result<()> {
+    let stop = Arc::new(Notify::new());
+    let _progress = Progress(c, id, stop.clone());
+    c.transfers
+        .lock()
+        .unwrap()
+        .insert(id.into(), (e.body.uid.clone(), 0, stop.clone()));
+    c.changed();
+    ensure!(
+        c.db()
+            .get(id, &e.body.uid, true)?
+            .is_some_and(|m| m.state == 0 && m.token == e.token),
+        "Отменено"
+    );
+    tokio::select! {
+        result=send_file(c,id,e,s)=>result,
+        _=stop.notified()=>{let _=s.reset(1u32.into());Err(anyhow!("Отменено"))}
+    }
+}
+async fn send_file(c: &Core, id: &str, e: &Entry, s: &mut SendStream) -> Result<()> {
     ensure!(valid_uid(&e.token), "Нет вложения");
     let (path, key) = {
         let db = c.db();
@@ -538,7 +701,16 @@ async fn send_file(c: &Core, e: &Entry, s: &mut SendStream) -> Result<()> {
         f.read_exact(&mut buf).await?;
         s.write_all(&open(&key, &format!("{}:{left}", e.token), &buf)?)
             .await?;
-        left -= n
+        left -= n;
+        let pct = 100 - (left * 100 / e.body.size);
+        let mut transfers = c.transfers.lock().unwrap();
+        if let Some(t) = transfers.get_mut(id) {
+            if t.0 == e.body.uid && pct >= t.1 + 10 {
+                t.1 = pct;
+                drop(transfers);
+                c.changed();
+            }
+        }
     }
     Ok(())
 }

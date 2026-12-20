@@ -48,6 +48,8 @@ pub enum Status {
     Pending,
     Friend,
     Blocked,
+    Declined,
+    Rejected,
 }
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Contact {
@@ -399,35 +401,57 @@ impl Db {
         }
         Ok(sum < 1024 * 1024 * 1024)
     }
+    pub fn cancel_attachment(&self, id: &str, uid: &str) -> Result<()> {
+        let e = self.get(id, uid, true)?.context("Вложение уже удалено.")?;
+        ensure!(
+            e.state == 0 && !e.body.file.is_empty() && valid_uid(&e.token),
+            "Передача уже завершена."
+        );
+        ensure!(
+            self.sql.execute(
+                "DELETE FROM msgs WHERE peer=? AND uid=? AND own=1 AND state=0",
+                params![id, uid]
+            )? == 1,
+            "Не удалось отменить передачу."
+        );
+        let _ = fs::remove_file(self.file(&e.token));
+        Ok(())
+    }
+    pub fn prepare_file(&self, name: String, voice: bool, size: u64) -> Result<Attachment> {
+        let body = Body {
+            file: name,
+            voice,
+            size,
+            ..Body::new(String::new())
+        };
+        body.check()?;
+        ensure!(
+            self.available(size)?,
+            "Лимит хранилища 1 ГБ. Освободите место и повторите отправку."
+        );
+        let token = uid();
+        let path = self.file(&token);
+        let file = fs::File::create_new(&path)?;
+        Ok(Attachment {
+            path,
+            body,
+            token,
+            file: Some(file),
+            key: self.keys.key.clone(),
+            committed: false,
+        })
+    }
     pub fn attach(
         &self,
         id: &str,
         name: String,
         voice: bool,
         size: u64,
-        mut r: impl Read,
+        r: impl Read,
     ) -> Result<()> {
-        let b = Body {
-            file: name,
-            voice,
-            size,
-            ..Body::new(String::new())
-        };
-        b.check()?;
-        ensure!(self.available(size)?, "Лимит хранилища 1 ГБ");
-        let t = uid();
-        let mut f = fs::File::create_new(self.file(&t))?;
-        let mut left = size;
-        while left > 0 {
-            let n = left.min(CHUNK as u64);
-            let mut data = vec![0; n as usize];
-            r.read_exact(&mut data)?;
-            f.write_all(&seal(&self.keys.key, &format!("{t}:{left}"), &data)?)?;
-            left -= n
-        }
-        f.sync_all()?;
-        self.record(id, &b, true, &t)?;
-        Ok(())
+        let mut pending = self.prepare_file(name, voice, size)?;
+        pending.write(r)?;
+        pending.commit(self, id)
     }
     pub fn extract(&self, e: &Entry, mut w: impl Write) -> Result<()> {
         ensure!(valid_uid(&e.token), "Вложение недоступно");
@@ -466,6 +490,46 @@ impl Drop for Db {
             for id in self.contacts.keys() {
                 let _ = self.clear(id);
             }
+        }
+    }
+}
+
+// Encrypt large attachments without holding the contact/history database lock.
+pub struct Attachment {
+    path: PathBuf,
+    body: Body,
+    token: String,
+    file: Option<fs::File>,
+    key: zeroize::Zeroizing<[u8; 32]>,
+    committed: bool,
+}
+impl Attachment {
+    pub fn write(&mut self, mut input: impl Read) -> Result<()> {
+        let f = self.file.as_mut().context("Файл уже подготовлен")?;
+        let mut left = self.body.size;
+        while left > 0 {
+            let n = left.min(CHUNK as u64);
+            let mut data = vec![0; n as usize];
+            input.read_exact(&mut data)?;
+            f.write_all(&seal(&self.key, &format!("{}:{left}", self.token), &data)?)?;
+            left -= n;
+        }
+        f.sync_all()?;
+        drop(self.file.take());
+        Ok(())
+    }
+    pub fn commit(mut self, db: &Db, id: &str) -> Result<()> {
+        ensure!(self.file.is_none(), "Вложение ещё не готово");
+        self.committed = db.record(id, &self.body, true, &self.token)?;
+        ensure!(self.committed, "Файл уже добавлен");
+        Ok(())
+    }
+}
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        if !self.committed {
+            drop(self.file.take());
+            let _ = fs::remove_file(&self.path);
         }
     }
 }

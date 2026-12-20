@@ -12,8 +12,19 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub fn active() -> bool {
     unsafe {
         let mut id = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut id);
-        id == std::process::id()
+        let hwnd = GetForegroundWindow();
+        GetWindowThreadProcessId(hwnd, &mut id);
+        if id != std::process::id() {
+            return false;
+        }
+        // A notification, file picker or confirmation dialog is not the active chat.
+        let mut title = [0u16; 32];
+        let count = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+        count > 0
+            && title[..count as usize]
+                .iter()
+                .copied()
+                .eq("PeerTalk".encode_utf16())
     }
 }
 pub fn startup() -> bool {

@@ -1,0 +1,25 @@
+Поиск ретранслятора…
+OK backup, bad password, ID, damaged ciphertext, unsafe path & size
+Поиск ретранслятора…
+Relay подключён
+Долгое подключение к relay…
+Relay подключён
+OK other process
+OK other process
+OK contact request
+OK authenticated session
+IP path false
+OK authenticated session
+IP path true
+OK initial message
+OK read receipt
+OK edit delivered
+OK edited
+OK incoming attachment
+OK encrypted DB, replay, tombstone, exact streamed attachment and encrypted storage
+OK deleted & file acknowledged
+OK disconnect
+OK queued while offline
+Error: Timeout: offline queue drained
+Error: sender or restart failed
+Error: Timeout: same identity after restart, message received

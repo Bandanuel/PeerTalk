@@ -90,6 +90,7 @@ euclid 0.22.14   MIT OR Apache-2.0   https://crates.io/crates/euclid/0.22.14
 fallible-iterator 0.3.0   MIT/Apache-2.0   https://crates.io/crates/fallible-iterator/0.3.0
 fallible-streaming-iterator 0.1.9   MIT/Apache-2.0   https://crates.io/crates/fallible-streaming-iterator/0.1.9
 fastrand 2.5.0   Apache-2.0 OR MIT   https://crates.io/crates/fastrand/2.5.0
+fax 0.2.7   MIT   https://crates.io/crates/fax/0.2.7
 fdeflate 0.3.7   MIT OR Apache-2.0   https://crates.io/crates/fdeflate/0.3.7
 field-offset 0.3.7   MIT OR Apache-2.0   https://crates.io/crates/field-offset/0.3.7
 fixed_decimal 0.7.3   Unicode-3.0   https://crates.io/crates/fixed_decimal/0.7.3
@@ -338,6 +339,7 @@ taffy 0.15.1   MIT   https://crates.io/crates/taffy/0.15.1
 text-size 1.1.1   MIT OR Apache-2.0   https://crates.io/crates/text-size/1.1.1
 thiserror 2.0.21   MIT OR Apache-2.0   https://crates.io/crates/thiserror/2.0.21
 thiserror-impl 2.0.21   MIT OR Apache-2.0   https://crates.io/crates/thiserror-impl/2.0.21
+tiff 0.11.3   MIT   https://crates.io/crates/tiff/0.11.3
 tiny-skia 0.12.0   BSD-3-Clause   https://crates.io/crates/tiny-skia/0.12.0
 tiny-skia-path 0.12.0   BSD-3-Clause   https://crates.io/crates/tiny-skia-path/0.12.0
 tinystr 0.8.5   Unicode-3.0   https://crates.io/crates/tinystr/0.8.5

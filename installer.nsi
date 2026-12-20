@@ -25,6 +25,7 @@ Section
   SetOutPath "$INSTDIR"
   ReadINIStr $0 "$INSTDIR\installed.ini" "PeerTalk" "version"
   StrCmp $0 "0.1.0" install
+  StrCmp $0 "0.1.1" install
   IfFileExists "$INSTDIR\PeerTalk.exe" collision
   IfFileExists "$INSTDIR\installed.ini" collision
   IfFileExists "$INSTDIR\Uninstall-PeerTalk.exe" collision install
@@ -33,7 +34,7 @@ Section
   Abort
   install:
   File "..\PeerTalk.exe"
-  WriteINIStr "$INSTDIR\installed.ini" "PeerTalk" "version" "0.1.0"
+  WriteINIStr "$INSTDIR\installed.ini" "PeerTalk" "version" "0.1.1"
   WriteUninstaller "$INSTDIR\Uninstall-PeerTalk.exe"
   ${GetParameters} $0
   ${GetOptions} $0 "/NOINTEGRATION" $1
@@ -43,7 +44,7 @@ Section
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayName" "PeerTalk"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "UninstallString" '$\"$INSTDIR\Uninstall-PeerTalk.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayIcon" "$INSTDIR\PeerTalk.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayVersion" "0.1.1"
   ${EndIf}
 SectionEnd
 Section "Uninstall"

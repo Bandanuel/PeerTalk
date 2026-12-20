@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 use data_encoding::BASE64;
 use db::*;
 use net::*;
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
+use rfd::{FileDialog, MessageDialog};
 use slint::{
     ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
     VecModel,
@@ -94,22 +94,63 @@ fn preview(db: &Db, e: &Entry) -> Image {
 fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(rows)).into()
 }
+fn friendly(error: &str) -> String {
+    // Only our own fixed Russian messages may be presented directly.
+    if error.starts_with(|c: char| ('А'..='я').contains(&c))
+        && !error.contains(['\\', '/', '\n'])
+        && error.len() < 420
+    {
+        error.to_owned()
+    } else if error.starts_with("ID должен") {
+        error.into()
+    } else {
+        "Не удалось выполнить действие. Проверьте доступ к файлам и устройствам, затем повторите попытку.".into()
+    }
+}
+fn diagnostic(status: &str) -> String {
+    let detail = match status {
+        "Локальная сеть" => {
+            "Работает только локальный поиск. Для связи через интернет измените настройки и перезапустите приложение."
+        }
+        "Relay подключён" => {
+            "Есть связь с ретранслятором. Поиск по ID проверяется при подключении к собеседнику. Для обмена оба приложения должны быть открыты."
+        }
+        "Relay отказал в доступе" => {
+            "Проверьте настройки своего сервера или оставьте адрес пустым для автоматического выбора."
+        }
+        "Несовместимая версия relay" => {
+            "Обновите приложение или верните автоматический выбор сервера."
+        }
+        "Ошибка сети" => {
+            "Не удалось запустить сеть. Проверьте параметры сети и перезапустите PeerTalk."
+        }
+        _ => {
+            "Прямое соединение может работать. Проверьте подключение к интернету и адреса в настройках. Попытки продолжаются автоматически."
+        }
+    };
+    format!(
+        "PeerTalk {} · Windows\n{status}\n{detail}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+fn show_error(u: &Main, text: &str) {
+    let msg = friendly(text);
+    if u.get_panel().is_empty() {
+        note(u, msg)
+    } else {
+        u.set_problem(msg.into());
+    }
+}
 fn message(s: &str) {
     MessageDialog::new()
         .set_title("PeerTalk")
         .set_description(s)
         .show();
 }
-fn confirm(s: &str) -> bool {
-    MessageDialog::new()
-        .set_title("PeerTalk")
-        .set_description(s)
-        .set_buttons(MessageButtons::YesNo)
-        .show()
-        == MessageDialogResult::Yes
-}
 fn copy(text: &str) -> Result<()> {
-    arboard::Clipboard::new()?.set_text(text.to_owned())?;
+    arboard::Clipboard::new()
+        .and_then(|mut cb| cb.set_text(text.to_owned()))
+        .context("Буфер обмена занят. Попробуйте скопировать ещё раз.")?;
     Ok(())
 }
 fn note(ui: &Main, text: impl Into<SharedString>) {
@@ -164,6 +205,10 @@ struct Ui {
     last_type: Cell<Option<Instant>>,
     my_pic: RefCell<String>,
     root: PathBuf,
+    drafts: RefCell<std::collections::HashMap<String, String>>,
+    pending_backup: std::sync::Arc<std::sync::Mutex<Option<Backup>>>,
+    clipboard_image: RefCell<Option<Vec<u8>>>,
+    confirm_action: RefCell<Option<(String, &'static str)>>,
     last_line: RefCell<String>,
     pending_read: Timer,
     toast: Toast,
@@ -180,18 +225,58 @@ impl Ui {
     }
     fn report(&self, r: Result<()>) {
         if let Err(e) = r {
-            note(&self.window(), e.to_string())
+            self.core.log("ACTION_FAILED");
+            show_error(&self.window(), &e.to_string())
         }
+    }
+    fn paste_image(&self) -> Result<bool> {
+        use image::ImageEncoder;
+        let mut clipboard =
+            arboard::Clipboard::new().context("Буфер обмена занят. Повторите вставку.")?;
+        if clipboard.get_text().is_ok_and(|t| !t.is_empty()) {
+            return Ok(false);
+        }
+        let Ok(img) = clipboard.get_image() else {
+            return Ok(false);
+        };
+        ensure!(
+            img.width <= 4096 && img.height <= 4096 && img.width > 0 && img.height > 0,
+            "Уменьшите изображение до 4096 × 4096 или отправьте его файлом."
+        );
+        let mut buf = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut buf).write_image(
+            &img.bytes,
+            img.width as u32,
+            img.height as u32,
+            image::ExtendedColorType::Rgba8,
+        )?;
+        ensure!(
+            buf.len() <= MAX_FILE as usize,
+            "Изображение больше 32 МБ. Уменьшите его и повторите вставку."
+        );
+        let thumb = picture(&buf)?.thumbnail(384, 224).into_rgb8();
+        self.window()
+            .set_paste_preview(pixels(&thumb, thumb.width(), thumb.height()));
+        *self.clipboard_image.borrow_mut() = Some(buf);
+        self.panel("image", "Изображение из буфера");
+        Ok(true)
     }
     fn refresh(&self) -> Result<()> {
         let u = self.window();
         let core = &self.core;
-        let focus = win::active()
+        let focus = u.get_pinned()
+            && win::active()
             && u.window().is_visible()
             && !u.window().is_minimized()
             && u.get_panel().is_empty()
             && !u.get_searching();
         let selected = self.id();
+        u.set_transfer(
+            core.transfer(&selected)
+                .map(|(_, p)| format!("Отправка · {p}%"))
+                .unwrap_or_default()
+                .into(),
+        );
         let db = core.db();
         let p = &db.profile;
         let me = display(db.id());
@@ -210,7 +295,10 @@ impl Ui {
             let unread = db.count(id, false, 0)?;
             let sub = match c.status {
                 Status::Incoming => "Запрос в контакты",
-                Status::Pending => "Ожидаем ответа",
+                Status::Pending if core.delivered.lock().unwrap().contains(id) => "Ожидаем ответа",
+                Status::Pending => "Запрос в очереди",
+                Status::Declined => "Вы отклонили запрос",
+                Status::Rejected => "Запрос отклонён",
                 Status::Blocked => "Заблокирован",
                 Status::Friend
                     if conn
@@ -228,6 +316,8 @@ impl Ui {
                 Status::Incoming => 1,
                 Status::Friend => 2,
                 Status::Blocked => 3,
+                Status::Declined => 4,
+                Status::Rejected => 5,
             };
             let mut b = Buddy {
                 id: id.clone().into(),
@@ -291,6 +381,16 @@ impl Ui {
         let mut last = String::new();
         let mut day = String::new();
         let mut rows = db.history(&selected, self.max.get() + 1, u.get_needle().as_str())?;
+        if !u.get_pinned() && !u.get_searching() && rows.len() > self.max.get() {
+            let previous = self.last_line.borrow();
+            if let Some(tail) = rows.iter().rposition(|e| e.body.uid == *previous) {
+                let added = rows.len() - 1 - tail;
+                if added > 0 {
+                    self.max.set(self.max.get() + added);
+                    rows = db.history(&selected, self.max.get() + 1, "")?;
+                }
+            }
+        }
         u.set_earlier(rows.len() > self.max.get());
         if rows.len() > self.max.get() {
             rows.remove(0);
@@ -357,7 +457,7 @@ impl Ui {
             *self.last_line.borrow_mut() = last;
             let weak = u.as_weak();
             Timer::single_shot(Duration::from_millis(45), move || {
-                if let Some(u) = weak.upgrade() {
+                if let Some(u) = weak.upgrade().filter(|v| v.get_pinned()) {
                     u.set_bottom(u.get_bottom().wrapping_add(1))
                 }
             });
@@ -394,7 +494,9 @@ impl Ui {
                     if win::active() {
                         if let Some(ui) = w.upgrade() {
                             if ui.get_panel().is_empty()
+                                && ui.get_pinned()
                                 && !ui.get_searching()
+                                && !ui.window().is_minimized()
                                 && ui.window().is_visible()
                             {
                                 ui.invoke_refresh()
@@ -447,16 +549,29 @@ impl Ui {
         let u = self.window();
         u.set_compose_mode("".into());
         u.set_draft("".into());
+        u.set_tall(false);
     }
     fn select(&self, id: String) -> Result<()> {
         if self.id() != id {
+            self.window().set_note("".into());
             ensure!(
                 !self.core.sound.recording(),
                 "Завершите запись перед сменой чата"
             );
-            self.reset();
-            self.max.set(50);
             let u = self.window();
+            if self.edit.borrow().is_empty() && !self.id().is_empty() && !u.get_draft().is_empty() {
+                self.drafts
+                    .borrow_mut()
+                    .insert(self.id(), u.get_draft().to_string());
+            }
+            self.reset();
+            if let Some(draft) = self.drafts.borrow_mut().remove(&id) {
+                u.set_tall(draft.contains('\n') || draft.len() > 60);
+                u.set_draft(draft.into());
+            }
+            self.max.set(50);
+            u.set_pinned(true);
+            u.set_input_focus(u.get_input_focus() + 1);
             u.set_searching(false);
             u.set_needle("".into());
             self.photos.borrow_mut().clear();
@@ -464,6 +579,24 @@ impl Ui {
             *self.selected.borrow_mut() = id;
         }
         self.refresh()
+    }
+    fn ask(&self, action: &'static str, title: &str, description: &str) {
+        *self.confirm_action.borrow_mut() = Some((self.id(), action));
+        let u = self.window();
+        u.set_confirm_label(title.into());
+        u.set_confirm_text(description.into());
+        self.panel("confirm", "Подтверждение");
+    }
+    fn composer_focus(&self) {
+        let weak = self.weak.clone();
+        Timer::single_shot(Duration::from_millis(15), move || {
+            if let Some(u) = weak
+                .upgrade()
+                .filter(|u| u.get_panel().is_empty() && !u.get_searching())
+            {
+                u.set_input_focus(u.get_input_focus() + 1)
+            }
+        });
     }
     fn panel(&self, key: &str, title: &str) {
         let u = self.window();
@@ -483,6 +616,8 @@ impl Ui {
         match what {
             "actions" => {
                 *self.picked.borrow_mut() = (uid.into(), mine);
+                u.set_action_cancel(mine && !b.file.is_empty() && e.state == 0 && !b.deleted);
+                u.set_action_retry(mine && e.state == 0 && !b.deleted);
                 u.set_action_edit(mine && !b.deleted && b.file.is_empty());
                 u.set_action_delete(mine && !b.deleted);
                 self.panel("actions", "Сообщение");
@@ -491,7 +626,19 @@ impl Ui {
                 copy(&b.summary())?;
                 note(&u, "Текст скопирован");
             }
+            "cancel-file" if mine => {
+                c.cancel(&id, uid)?;
+                note(
+                    &u,
+                    "Отправка остановлена. Уже полученная копия может остаться у собеседника.",
+                );
+            }
+            "retry" if mine && e.state == 0 => {
+                c.wake(&id);
+                note(&u, "Повторяем отправку при подключении");
+            }
             "reply" => {
+                self.composer_focus();
                 self.reset();
                 let quote = short(&b.summary(), 120);
                 u.set_compose_mode(format!("Ответ · {quote}").into());
@@ -500,24 +647,26 @@ impl Ui {
             "edit" if mine && b.file.is_empty() && !b.deleted => {
                 self.reset();
                 *self.edit.borrow_mut() = uid.into();
+                self.composer_focus();
+                u.set_tall(b.text.contains('\n') || b.text.len() > 60);
                 u.set_draft(b.text.clone().into());
                 u.set_compose_mode("Редактирование сообщения".into());
             }
             "delete" if mine && !b.deleted => {
-                if confirm(
-                    "Удалить сообщение у обоих при следующей доставке? Сохранённые копии и цитаты останутся.",
-                ) {
-                    let body = Body {
-                        uid: b.uid.clone(),
-                        rev: b.rev + 1,
-                        deleted: true,
-                        ..Default::default()
-                    };
-                    c.db().record(&id, &body, true, "")?;
-                    c.wake(&id);
-                    self.reset();
-                    self.refresh()?
-                }
+                *self.picked.borrow_mut() = (uid.to_owned(), mine);
+                self.ask("delete","Удалить у обоих","Удалить сообщение у обоих при следующей доставке? Сохранённые копии и цитаты останутся.");
+            }
+            "confirmed-delete" if mine && !b.deleted => {
+                let body = Body {
+                    uid: b.uid.clone(),
+                    rev: b.rev + 1,
+                    deleted: true,
+                    ..Default::default()
+                };
+                c.db().record(&id, &body, true, "")?;
+                c.wake(&id);
+                self.reset();
+                self.refresh()?
             }
             "open" if b.voice => {
                 ensure!(b.size < 4 * 1024 * 1024, "Слишком длинная запись");
@@ -558,6 +707,36 @@ impl Ui {
         Ok(())
     }
 
+    fn attach(
+        &self,
+        id: String,
+        name: String,
+        size: u64,
+        file: impl std::io::Read + Send + 'static,
+    ) {
+        let cc = self.core.clone();
+        self.window().set_pinned(true);
+        note(&self.window(), "Подготовка вложения…");
+        let w = self.weak.clone();
+        tokio::task::spawn_blocking(move || {
+            let res = (|| -> Result<()> {
+                let mut pending = cc.db().prepare_file(name, false, size)?;
+                pending.write(file)?;
+                pending.commit(&cc.db(), &id)
+            })();
+            let _ = w.upgrade_in_event_loop(|u| {
+                if u.get_note() == "Подготовка вложения…" {
+                    u.set_note("".into())
+                }
+            });
+            if let Err(e) = res {
+                cc.notice(e.to_string())
+            } else {
+                cc.changed();
+                cc.wake(&id);
+            }
+        });
+    }
     fn act(&self, key: &str) -> Result<()> {
         let u = self.window();
         let c = &self.core;
@@ -567,7 +746,38 @@ impl Ui {
             u.set_pass("".into());
             u.set_code("".into());
         };
+        if !u.get_busy().is_empty() {
+            return Ok(());
+        }
         match key {
+            "dismiss"=>{self.pending_backup.lock().unwrap().take();self.clipboard_image.borrow_mut().take();self.confirm_action.borrow_mut().take();self.composer_focus();}
+            "confirm" if u.get_panel()=="confirm"=>{
+                let (target,action)=self.confirm_action.borrow_mut().take().context("Повторите действие.")?;
+                ensure!(target==id,"Выберите исходный чат и повторите действие.");
+                close();
+                match action {
+                    "delete"=>{let (uid,mine)=self.picked.borrow().clone();self.item(&uid,mine,"confirmed-delete")?;},
+                    "block"=>c.update(&id,Status::Blocked)?,
+                    "clear"=>{
+                        c.db().clear(&id)?;
+                        self.photos.borrow_mut().clear();self.drafts.borrow_mut().remove(&id);
+                        self.reset();self.refresh()?;
+                    },
+                    _=>bail!("Действие недоступно.")
+                }
+            }
+            "diagnostic"=>{u.set_diagnostic(diagnostic(&u.get_network()).into());self.panel("diagnostic","Состояние сети");}
+            "copy-diag"=>{copy(&u.get_diagnostic())?;note(&u,"Диагностика скопирована");}
+            "retry"=>{c.retry();note(&u,"Проверяем соединение…");}
+            "decline" if c.db().status(&id)==Some(Status::Incoming)=>{c.update(&id,Status::Declined)?;}
+            "request-again" if c.db().status(&id)==Some(Status::Declined)=>{c.update(&id,Status::Pending)?;}
+            "read"=>{u.set_pinned(true);self.refresh()?;}
+            "cancel-file"=>{let (uid,_)=c.transfer(&id).context("Передача завершена.")?;c.cancel(&id,&uid)?;note(&u,"Отправка остановлена.");}
+            "send-image"=>{
+                let data=self.clipboard_image.borrow_mut().take().context("Вставьте изображение заново.")?;
+                self.attach(id,format!("Снимок-{}.png",Local::now().format("%Y%m%d-%H%M%S")),data.len() as u64,Cursor::new(data));
+                close();
+            }
             "quit" => {
                 c.sound.end(c);
                 slint::quit_event_loop()?;
@@ -577,15 +787,17 @@ impl Ui {
                 u.set_code("".into());
                 self.panel("add", "Новый контакт")
             }
-            "request" => {
+            "request" if u.get_panel()=="add" => {
+                ensure!(!c.sound.recording(),"Завершите запись перед добавлением собеседника.");
                 let who = c.db().add(u.get_code().as_str())?;
                 c.wake(&who);
                 close();
                 u.set_lookup("".into());
                 self.select(who)?
             }
-            "accept" => {
+            "accept" if c.db().status(&id)==Some(Status::Incoming) => {
                 c.update(&id, Status::Friend)?;
+                u.set_note("".into());
             }
             "copy" | "copy-peer" => {
                 let value = if key == "copy" {
@@ -612,7 +824,7 @@ impl Ui {
                         path.metadata()?.len() < 12 * 1024 * 1024,
                         "Фото не должно превышать 12 МБ"
                     );
-                    let pic = picture(&fs::read(path)?)?
+                    let pic = picture(&fs::read(path)?).context("Не удалось прочитать фотографию. Выберите изображение PNG или JPEG.")?
                         .resize_to_fill(64, 64, image::imageops::FilterType::Triangle)
                         .into_rgb8();
                     u.set_temporary(pixels(&pic, 64, 64));
@@ -658,23 +870,12 @@ impl Ui {
                 let s = c.db().status(&id);
                 if s == Some(Status::Blocked) {
                     c.update(&id, Status::Pending)?;
-                } else if confirm("Заблокировать собеседника и прервать соединение?")
-                {
-                    c.update(&id, Status::Blocked)?;
-                }
-                close();
-            }
-            "clear" => {
-                if confirm(
-                    "Очистить этот чат на вашем компьютере? Удалятся также вложения и очередь отправки. У собеседника копия останется.",
-                ) {
-                    c.db().clear(&id)?;
-                    self.photos.borrow_mut().clear();
                     close();
-                    self.reset();
-                    self.refresh()?;
+                } else {
+                    self.ask("block","Заблокировать","Заблокировать собеседника и прервать соединение?");
                 }
             }
+            "clear"=>self.ask("clear","Очистить чат","Очистить этот чат на вашем компьютере? Удалятся также вложения и очередь отправки. У собеседника копия останется."),
             "backup" => {
                 u.set_pass("".into());
                 self.panel("backup", "Копия профиля")
@@ -688,52 +889,74 @@ impl Ui {
                         avatar: db.profile.avatar.clone(),
                     }
                 };
-                let encrypted = b.export(u.get_pass().as_str())?;
+                let pass=zeroize::Zeroizing::new(u.get_pass().to_string());
+                ensure!(pass.chars().count()>=12,"Для копии нужно не менее 12 символов.");
                 if let Some(path) = FileDialog::new()
                     .set_file_name("PeerTalk.ptbackup")
                     .save_file()
                 {
-                    use std::io::Write;
-                    let mut out = fs::File::create_new(path).context("Выберите новое имя файла")?;
-                    out.write_all(&encrypted)?;
-                    out.sync_all()?;
-                    close();
-                    note(&u, "Зашифрованная копия сохранена")
+                    let weak=u.as_weak();
+                    u.set_busy("Шифруем копию…".into());
+                    tokio::task::spawn_blocking(move||{
+                        let result=(||->Result<()>{
+                            use std::io::Write;
+                            let encrypted=b.export(&pass)?;
+                            let mut out=fs::File::create_new(&path).context("Выберите новое имя файла.")?;
+                            if out.write_all(&encrypted).and_then(|_|out.sync_all()).is_err(){
+                                drop(out);let _=fs::remove_file(path);bail!("Не удалось записать копию. Проверьте свободное место.");
+                            }
+                            Ok(())
+                        })();
+                        let _=weak.upgrade_in_event_loop(move|u|{
+                            u.set_busy("".into());
+                            match result {Ok(())=>{u.set_pass("".into());u.set_panel("".into());note(&u,"Зашифрованная копия сохранена");},Err(e)=>show_error(&u,&e.to_string())}
+                        });
+                    });
                 }
             }
-            "import" => {
-                if let Some(path) = FileDialog::new()
-                    .add_filter("PeerTalk", &["ptbackup"])
-                    .pick_file()
-                {
-                    ensure!(path.metadata()?.len() <= 100000, "Неверный размер профиля");
-                    let b = Backup::import(&fs::read(path)?, u.get_pass().as_str())?;
-                    ensure!(
-                        valid_name(&b.name)
-                            && (b.avatar.is_empty()
-                                || BASE64.decode(b.avatar.as_bytes())?.len() == 12288),
-                        "Неверный формат профиля"
-                    );
-                    if confirm(
-                        "Открывать восстановленный профиль со следующего запуска? Текущий профиль останется в отдельной папке.",
-                    ) {
-                        let tag = uid();
-                        let dest = self.root.join(&tag);
-                        fs::create_dir(&dest)?;
-                        Keys::create(&dest, &b.seed)?;
-                        let mut db = Db::load(&dest)?;
-                        db.configure(Profile {
-                            name: b.name.clone(),
-                            avatar: b.avatar.clone(),
-                            ..Default::default()
-                        })?;
-                        fs::write(self.root.join("next"), tag)?;
-                        fs::rename(self.root.join("next"), self.root.join("current"))?;
-                        close();
-                        message("Импорт завершён. Запустите PeerTalk снова.");
-                        slint::quit_event_loop()?;
-                    }
+            "import"=>{
+                let pass=zeroize::Zeroizing::new(u.get_pass().to_string());
+                ensure!(pass.chars().count()>=12,"Введите пароль копии, не менее 12 символов.");
+                if let Some(path)=FileDialog::new().add_filter("PeerTalk",&["ptbackup"]).pick_file(){
+                    let pending=self.pending_backup.clone();
+                    let weak=u.as_weak();
+                    u.set_busy("Проверяем копию…".into());
+                    tokio::task::spawn_blocking(move||{
+                        let decoded=(||->Result<Backup>{
+                            ensure!(path.metadata()?.len()<=100000,"Неверный размер профиля.");
+                            let b=Backup::import(&fs::read(path)?,&pass)?;
+                            ensure!(valid_name(&b.name) && (b.avatar.is_empty()||BASE64.decode(b.avatar.as_bytes())?.len()==12288),"Неверный формат профиля.");
+                            Ok(b)
+                        })();
+                        let _=weak.upgrade_in_event_loop(move|u|{
+                            u.set_busy("".into());
+                            match decoded {
+                                Ok(b)=>{
+                                    *pending.lock().unwrap()=Some(b);
+                                    u.set_pass("".into());
+                                    u.set_panel_title("Восстановить профиль".into());
+                                    u.set_panel("restore-backup".into());
+                                }
+                                Err(e)=>show_error(&u,&e.to_string()),
+                            }
+                        });
+                    });
                 }
+            }
+            "restore-backup" if u.get_panel()=="restore-backup"=>{
+                let mut pending=self.pending_backup.lock().unwrap();
+                let b=pending.as_ref().context("Откройте резервную копию заново.")?;
+                let root=&self.root;
+                let tag=uid();
+                let dest=root.join(&tag);
+                fs::create_dir(&dest)?;
+                Keys::create(&dest,&b.seed)?;
+                let mut db=Db::load(&dest)?;
+                db.configure(Profile{name:b.name.clone(),avatar:b.avatar.clone(),..Default::default()})?;
+                fs::write(root.join("next"),tag)?;
+                fs::rename(root.join("next"),root.join("current"))?;
+                pending.take();
+                slint::quit_event_loop()?;
             }
             "about" => self.panel("about", "О программе"),
             "settings" => {
@@ -764,21 +987,21 @@ impl Ui {
                     "Включите обнаружение в локальной сети"
                 );
                 for s in [&p.relay, &p.discovery] {
-                    ensure!(
-                        s.is_empty()
-                            || (s.starts_with("https://") && s.parse::<iroh::RelayUrl>().is_ok()),
-                        "Проверьте адрес сервера HTTPS"
-                    );
+                    ensure!(s.is_empty() || (s.starts_with("https://") && !s.contains(['@','\\']) && !s.chars().any(char::is_whitespace) && s.parse::<iroh::RelayUrl>().is_ok()),
+                        "Укажите полный адрес HTTPS без пробелов и пароля или оставьте поле пустым.");
                 }
+                let restart={let db=c.db();let old=&db.profile;
+                    old.history!=p.history || old.lan!=p.lan || old.lan_only!=p.lan_only || old.relay!=p.relay || old.discovery!=p.discovery};
                 win::set_startup(u.get_autorun())?;
                 c.db().configure(p)?;
                 close();
-                note(&u, "Настройки сохранены")
+                note(&u,if restart{"Настройки сохранены. Перезапустите PeerTalk для применения."}else{"Настройки сохранены"})
             }
             "cancel" => self.reset(),
             "more" => {
                 self.max.set(self.max.get() + 50);
                 self.refresh()?;
+                let weak=u.as_weak();Timer::single_shot(Duration::from_millis(50),move||if let Some(u)=weak.upgrade(){u.set_keep_top(u.get_keep_top()+1);});
             }
             "file" => {
                 if let Some(path) = FileDialog::new().pick_file() {
@@ -790,16 +1013,7 @@ impl Ui {
                     let file = fs::File::open(&path)?;
                     let size = file.metadata()?.len();
                     ensure!(size <= MAX_FILE, "Максимальный размер вложения — 32 МБ");
-                    let cc = c.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let res = cc.db().attach(&id, name, false, size, file);
-                        if let Err(e) = res {
-                            cc.notice(e.to_string())
-                        } else {
-                            cc.changed();
-                            cc.wake(&id)
-                        }
-                    });
+                    self.attach(id,name,size,file);
                 }
             }
             "record" => {
@@ -837,6 +1051,7 @@ impl Ui {
                 };
                 b.text = text;
                 c.db().record(&id, &b, true, "")?;
+                u.set_pinned(true);u.set_input_focus(u.get_input_focus()+1);
                 self.reset();
                 u.set_searching(false);
                 u.set_needle("".into());
@@ -852,7 +1067,20 @@ impl Ui {
         Ok(())
     }
 }
+#[cfg(feature = "ui-audit")]
+mod audit;
 fn run() -> Result<()> {
+    #[cfg(feature = "ui-audit")]
+    let audit_dir = std::env::var_os("PT_AUDIT_DIR").map(PathBuf::from);
+    #[cfg(feature = "ui-audit")]
+    let root = if let Some(dir) = &audit_dir {
+        let p = dir.join("sandbox");
+        fs::create_dir(&p)?;
+        p
+    } else {
+        base()?
+    };
+    #[cfg(not(feature = "ui-audit"))]
     let root = base()?;
     let db = Db::load(&profile_dir(&root)?)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -865,7 +1093,7 @@ fn run() -> Result<()> {
     let core = Core::new(db, move |event| {
         let _ = weak.upgrade_in_event_loop(move |u| match event {
             Event::Refresh => u.invoke_refresh(),
-            Event::Error(s) => note(&u, s),
+            Event::Error(s) => show_error(&u, &s),
             Event::Alert(s) => u.invoke_alert(s.into()),
             Event::Video(b) => {
                 if u.get_video() && u.get_stage() == 3 {
@@ -873,9 +1101,8 @@ fn run() -> Result<()> {
                 }
             }
             Event::Network(s) => {
-                u.set_running(
-                    !s.contains("Ошибка") && !s.contains("недоступен") && !s.contains("Поиск"),
-                );
+                u.set_running(matches!(s.as_str(), "Relay подключён" | "Локальная сеть"));
+                u.set_diagnostic(diagnostic(&s).into());
                 u.set_network(s.into());
             }
         });
@@ -891,6 +1118,10 @@ fn run() -> Result<()> {
         last_type: Default::default(),
         my_pic: Default::default(),
         root,
+        confirm_action: Default::default(),
+        drafts: Default::default(),
+        clipboard_image: Default::default(),
+        pending_backup: Default::default(),
         last_line: Default::default(),
         pending_read: Timer::default(),
         toast: Toast::new()?,
@@ -916,7 +1147,36 @@ fn run() -> Result<()> {
     let a = app.clone();
     u.on_item(move |uid, mine, action| a.report(a.item(uid.as_str(), mine, action.as_str())));
     let a = app.clone();
+    u.on_validate_id(move || {
+        let u = a.window();
+        let raw = u.get_code();
+        let preview = parse(&raw).map(display).unwrap_or_else(|_| short(&raw, 90));
+        if raw.contains(['\n', '\r', '\t']) {
+            u.set_code(
+                parse(&raw)
+                    .map(display)
+                    .unwrap_or_else(|_| raw.replace(['\n', '\r', '\t'], ""))
+                    .into(),
+            );
+        }
+        u.set_preview_id(preview.into());
+        if u.get_panel() == "add" {
+            u.set_problem("".into());
+        }
+    });
+    let a = app.clone();
+    u.on_paste_image(move || match a.paste_image() {
+        Ok(s) => s,
+        Err(e) => {
+            a.report(Err(e));
+            true
+        }
+    });
+    let a = app.clone();
     u.on_type(move || {
+        let u = a.window();
+        let text = u.get_draft();
+        u.set_tall(text.contains('\n') || text.chars().count() > 60);
         if a.last_type
             .get()
             .is_none_or(|t| t.elapsed() > Duration::from_secs(1))
@@ -952,18 +1212,24 @@ fn run() -> Result<()> {
     });
     let cc = core.clone();
     let endpoint = rt.spawn(async move {
-        match net::start(cc.clone()).await {
-            Ok(ep) => Some(ep),
-            Err(e) => {
-                cc.state("Ошибка сети");
-                cc.notice(e.to_string());
-                None
+        loop {
+            match net::start(cc.clone()).await {
+                Ok(ep) => break Some(ep),
+                Err(e) => {
+                    if cc.network.lock().unwrap().as_str() != "Ошибка сети" {
+                        cc.notice(e.to_string());
+                    }
+                    cc.state("Ошибка сети");
+                    cc.wait_retry().await;
+                }
             }
         }
     });
     u.show()?;
     app.refresh()?;
 
+    #[cfg(feature = "ui-audit")]
+    let _driver = audit_dir.map(|dir| audit::driver(dir, app.clone()));
     slint::run_event_loop_until_quit()?;
     core.sound.end(&core);
     core.sound.stop(false);
@@ -976,7 +1242,10 @@ fn run() -> Result<()> {
 }
 fn main() {
     if let Err(e) = run() {
-        message(&format!("Не удалось запустить PeerTalk.\n{e}"));
+        message(&format!(
+            "Не удалось запустить PeerTalk.\n{}",
+            friendly(&e.to_string())
+        ));
     }
 }
 

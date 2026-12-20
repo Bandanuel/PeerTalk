@@ -33,22 +33,61 @@ pub fn display(id: EndpointId) -> String {
             .join("-")
     )
 }
+// Keep the wire identity unchanged. Remove only formatting characters used by
+// messengers, never map confusable letters, guess missing digits or skip checks.
 pub fn parse(s: &str) -> Result<EndpointId> {
-    ensure!(s.len() < 160, "Слишком длинный ID");
-    let s = s.trim().to_ascii_uppercase();
-    let s = s
+    ensure!(
+        s.len() <= 4096,
+        "Вставлено слишком много текста. Скопируйте только ID."
+    );
+    let cleaned: String = s
+        .chars()
+        .filter(|ch| {
+            !ch.is_whitespace()
+                && !matches!(*ch,
+        '\u{ad}'|'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|
+        '\u{2060}'|'\u{2066}'..='\u{2069}'|'\u{feff}')
+        })
+        .map(|ch| match ch {
+            '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe63}' | '\u{ff0d}' => '-',
+            c => c.to_ascii_uppercase(),
+        })
+        .collect();
+    ensure!(!cleaned.is_empty(), "Вставьте полный ID собеседника.");
+    ensure!(
+        !cleaned.contains('…') && !cleaned.contains("..."),
+        "Это сокращённый ID. Попросите собеседника нажать «Скопировать ID»."
+    );
+    let body = cleaned
         .strip_prefix("PT-")
-        .context("ID начинается с PT-")?
-        .replace(['-', ' '], "");
+        .context("ID должен начинаться с PT- латинскими буквами.")?;
+    let code = body.replace('-', "");
+    for (i, c) in code.chars().enumerate() {
+        if !(c.is_ascii_uppercase() || ('2'..='7').contains(&c)) {
+            let pos = i + 1;
+            if matches!(c, '0' | '1' | '8' | '9') {
+                bail!("Цифра {c} на позиции {pos} недопустима. В ID используются только цифры 2–7.")
+            }
+            if ('\u{0400}'..='\u{052f}').contains(&c) {
+                bail!("Кириллица в позиции {pos}. Скопируйте ID с латинскими буквами.")
+            }
+            bail!("Недопустимый символ в позиции {pos} после PT-. Нужны A–Z и 2–7.");
+        }
+    }
+    ensure!(
+        code.len() == 56,
+        "После PT- нужно 56 символов без дефисов. Сейчас {}. Скопируйте ID целиком.",
+        code.len()
+    );
     let b = BASE32_NOPAD
-        .decode(s.as_bytes())
-        .context("Неверные символы ID")?;
+        .decode(code.as_bytes())
+        .context("Не удалось прочитать ID. Проверьте буквы и цифры.")?;
     ensure!(
         b.len() == 35 && blake3::hash(&b[..32]).as_bytes()[..3] == b[32..],
-        "Неверная контрольная сумма ID"
+        "Контрольная сумма не совпала. Попросите собеседника скопировать ID заново."
     );
     EndpointId::from_bytes(b[..32].try_into()?)
-        .map_err(|_| anyhow::anyhow!("Недопустимый публичный ключ"))
+        .map_err(|_| anyhow::anyhow!("Некорректный публичный ключ. Запросите новый ID."))
 }
 pub fn fingerprint(id: EndpointId) -> String {
     data_encoding::HEXUPPER

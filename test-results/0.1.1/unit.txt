@@ -1,0 +1,13 @@
+Finished `release` profile [optimized] target(s) in 22.57s
+
+running 7 tests
+test tests::network_reporting ... ok
+test tests::camera_codec ... ok
+test tests::external_id_round_trip ... ok
+test sound::tests::opus_roundtrip ... ok
+payload 59500 bytes, captured 90793 bytes
+test tests::remember_and_forget ... ok
+test tests::contact_and_queue_lifecycle ... ok
+test tests::wire ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s

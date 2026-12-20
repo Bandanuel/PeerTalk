@@ -1,3 +1,4 @@
+import { LineEdit } from "std-widgets.slint";
 export component Label inherits Text {
     font-size: 14px; color: #36412e; vertical-alignment: center;
     overflow: elide;
@@ -18,7 +19,18 @@ export component Button inherits Rectangle {
     in property <length> size: 14px;
     property <color> ink: !enabled ? #a2a898 : berry || green ? #ffffff : #456333;
     callback clicked;
-    accessible-role: button; accessible-label: title; accessible-action-default => { if root.enabled {root.clicked();} }
+    in property<string> hint;
+    in property<bool> locked;
+    forward-focus: keys;
+    keys:=FocusScope {
+        enabled:root.enabled && !root.locked;
+        key-pressed(e) => {
+            if (e.text==Key.Return || e.text==" "){if (!e.repeat){root.clicked();} return accept;}
+            reject
+        }
+    }
+    if keys.has-focus: Rectangle {border-color:#4f7528;border-width:2px;border-radius:5px;}
+    accessible-role: button; accessible-label:title==""?hint:title; accessible-action-default => { if root.enabled {root.clicked();} }
     height: 34px; min-width: inner.min-width + 16px; preferred-width: inner.preferred-width + 24px;
     border-radius: 5px; border-width: 1px;
     border-color: !enabled ? #dce2d7 : flat && !touch.has-hover ? transparent : berry ? #c64662 : green ? #5d863b : touch.has-hover ? #9db885 : #c0ceb1;
@@ -32,27 +44,41 @@ export component Button inherits Rectangle {
         if root.icon.width>0: Glyph { source:root.icon; ink:root.ink; }
         if root.title!="": Label { text:root.title; color:root.ink; font-size:root.size; font-weight:root.bold?600:400; }
     }
-    touch:=TouchArea { enabled:root.enabled; mouse-cursor:pointer; clicked=>{root.clicked();} }
+    touch:=TouchArea { enabled:root.enabled; mouse-cursor:pointer; clicked=>{keys.focus();root.clicked();} }
 }
 export component Field inherits Rectangle {
     in-out property <string> value <=> entry.text;
     in property <string> hint;
     in property <bool> search;
     in property <bool> secret;
+    in property <bool> initial-focus;
+    in property <bool> locked;
     callback enter;
     callback edited;
-    height:35px; min-width:80px; border-radius:5px;
-    border-width:1px; border-color:entry.has-focus?#89af53:#c6d1ba; background:white;
+    height:36px; min-width:94px; border-radius:5px;
+    border-width:1px; border-color:entry.has-focus?#64923c:#c6d1ba; background:white;
     forward-focus:entry;
+    init=>{if(root.initial-focus){entry.focus();}}
+    public function paste-all(){entry.focus();entry.select-all();entry.paste();}
     if search: Glyph { x:10px;source:@image-url("search.svg");width:16px;height:16px;ink:#86967a; }
-    entry:=TextInput {
-        x:root.search?34px:11px;width:parent.width - self.x - (root.search?29px:10px); height:parent.height - 4px;
-        vertical-alignment:center; font-size:14px; single-line:true;
-        color:#323e2e; input-type:root.secret?password:text; selection-background-color:#729b46;
-        accepted=>{root.enter();} edited=>{root.edited();}
+    entry:=LineEdit {
+        enabled:!root.locked;
+        x:root.search?32px:1px; width:parent.width - self.x - 1px; min-width:0px;height:parent.height - 2px;
+        placeholder-text:root.hint;
+        font-size:14px;input-type:root.secret?password:text;
+        accepted(t)=>{root.enter();} edited(t)=>{root.edited();}
+        key-pressed(e)=>{
+            if(e.modifiers.control && !e.modifiers.alt) {
+                if(e.text=="ф"){self.select-all();return accept;}
+                if(e.text=="м"){self.paste();return accept;}
+                if(e.text=="с" && !root.secret){self.copy();return accept;}
+                if(e.text=="ч" && !root.secret){self.cut();return accept;}
+                if(e.text=="я" && !e.modifiers.shift){self.undo();return accept;}
+                if(e.text=="н" || (e.text=="я" && e.modifiers.shift)){self.redo();return accept;}
+            }
+            reject
+        }
     }
-    if root.value=="": Label {x:entry.x;width:entry.width; text:root.hint;color:#899582;font-size:14px;}
-    if root.search && root.value!="": Button {x:parent.width - 29px;flat:true;width:27px;height:27px;icon:@image-url("close.svg");clicked=>{root.value="";root.edited();}}
 }
 export component Face inherits Rectangle {
     in property <image> avatar;
@@ -73,13 +99,17 @@ export component Face inherits Rectangle {
 export component Check inherits Rectangle {
     in property <string> caption;
     in-out property <bool> value;
-    height:29px;
+    height:max(29px,caption-text.preferred-height + 4px);
+    forward-focus:keys;
+    keys:=FocusScope{key-pressed(e)=>{if(e.text==" " || e.text==Key.Return){root.value=!root.value;return accept;} reject}}
+    if keys.has-focus:Rectangle{border-radius:4px;border-color:#79a247;border-width:1px;}
+    accessible-role:checkbox;accessible-checked:value;accessible-label:caption;
     HorizontalLayout {cross-axis-alignment:center;spacing:9px;
         Rectangle {width:17px;height:17px;border-radius:3px;border-width:1px;border-color:root.value?#6a9645:#bdc7b5;background:root.value?#80ad50:#fff;
             Label {text:root.value?"✓":"";font-weight:700;color:white;horizontal-alignment:center;font-size:13px;}
         }
-        Label {text:root.caption;}
+        caption-text:=Label {text:root.caption;wrap:word-wrap;}
     }
-    TouchArea {mouse-cursor:pointer;clicked=>{root.value=!root.value;}}
+    TouchArea {mouse-cursor:pointer;clicked=>{keys.focus();root.value=!root.value;}}
 }
 
