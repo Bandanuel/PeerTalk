@@ -22,6 +22,9 @@ pub struct Profile {
     pub tray: bool,
     pub notifications: bool,
     pub lan_only: bool,
+    pub direct_only: bool,
+    pub dht: bool,
+    pub tcp_port: u16,
     pub relay: String,
     pub discovery: String,
     pub lan: bool,
@@ -36,6 +39,9 @@ impl Default for Profile {
             tray: true,
             notifications: true,
             lan_only: false,
+            direct_only: false,
+            dht: true,
+            tcp_port: 0,
             relay: String::new(),
             discovery: String::new(),
             lan: true,
@@ -50,13 +56,53 @@ pub enum Status {
     Blocked,
     Declined,
     Rejected,
+    Delivered,
+    Accepting,
+    Cancelled,
+    Removed,
 }
+impl Status {
+    pub fn consent(self) -> bool {
+        matches!(
+            self,
+            Self::Pending | Self::Delivered | Self::Accepting | Self::Friend
+        )
+    }
+    pub fn pending(self) -> bool {
+        matches!(self, Self::Pending | Self::Delivered)
+    }
+}
+#[derive(Default, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct SyncState {
+    pub op: String,
+    pub revision: u64,
+    pub remote: String,
+    pub remote_revision: u64,
+    pub outstanding: bool,
+    pub alias: String,
+    pub last_seen: i64,
+    pub route: Option<Routes>,
+}
+impl SyncState {
+    pub fn advance(&mut self) {
+        self.op = uid();
+        self.revision = self
+            .revision
+            .saturating_add(1)
+            .max(chrono::Utc::now().timestamp_millis() as u64);
+        self.outstanding = true;
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Contact {
     pub name: String,
     pub avatar: String,
     pub status: Status,
     pub verified: bool,
+    #[serde(default)]
+    pub sync: SyncState,
 }
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
@@ -185,14 +231,52 @@ impl Db {
                     profile = serde_json::from_slice(&data)?
                 } else {
                     parse(&id)?;
-                    contacts.insert(id, serde_json::from_slice(&data)?);
+                    let mut contact: Contact = serde_json::from_slice(&data)?;
+                    if contact.sync.op.is_empty() {
+                        contact.sync.advance();
+                        // 0.1.x could persist Friend before the other end received consent.
+                        if contact.status == Status::Friend {
+                            contact.status = Status::Accepting;
+                        }
+                        contact.sync.outstanding = contact.status.consent();
+                    }
+                    contacts.insert(id, contact);
                 }
             }
         }
+        if profile.tcp_port < 1024 {
+            profile.tcp_port = 49152 + (u16::from_le_bytes(random()) % 16384);
+        }
         let volatile = !profile.history;
-        let temp = if profile.history { "" } else { "TEMP" };
-        sql.execute_batch(&format!("CREATE {temp} TABLE IF NOT EXISTS msgs(peer TEXT,uid TEXT,own INTEGER,stamp INTEGER,rev INTEGER,state INTEGER,token TEXT,data BLOB,UNIQUE(peer,uid,own));
-  CREATE INDEX IF NOT EXISTS msgidx ON msgs(peer,own,state);"))?;
+        // A TEMP table hides history in private mode. Its triggers mirror only the
+        // encrypted, as yet undelivered outbox in the same SQLite transaction.
+        sql.execute_batch("BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS msgs(peer TEXT,uid TEXT,own INTEGER,stamp INTEGER,rev INTEGER,state INTEGER,token TEXT,data BLOB,UNIQUE(peer,uid,own));
+            CREATE INDEX IF NOT EXISTS msgidx ON msgs(peer,own,state);
+            CREATE TABLE IF NOT EXISTS spool AS SELECT * FROM main.msgs WHERE 0;
+            CREATE UNIQUE INDEX IF NOT EXISTS spool_key ON spool(peer,uid,own);")?;
+        if volatile {
+            sql.execute_batch("INSERT OR REPLACE INTO spool SELECT * FROM main.msgs WHERE own=1 AND state=0;
+                DELETE FROM main.msgs WHERE own=1 AND state=0;
+                CREATE TEMP TABLE msgs(peer TEXT,uid TEXT,own INTEGER,stamp INTEGER,rev INTEGER,state INTEGER,token TEXT,data BLOB,UNIQUE(peer,uid,own));
+                CREATE INDEX temp.session_idx ON msgs(peer,own,state);
+                INSERT INTO temp.msgs SELECT * FROM spool;
+                CREATE TEMP TRIGGER unsent_insert AFTER INSERT ON temp.msgs WHEN NEW.own=1 AND NEW.state=0 BEGIN
+                    INSERT INTO spool VALUES(NEW.peer,NEW.uid,1,NEW.stamp,NEW.rev,0,NEW.token,NEW.data);
+                END;
+                CREATE TEMP TRIGGER unsent_update AFTER UPDATE ON temp.msgs WHEN NEW.own=1 BEGIN
+                    DELETE FROM spool WHERE peer=OLD.peer AND uid=OLD.uid;
+                    INSERT INTO spool SELECT NEW.peer,NEW.uid,1,NEW.stamp,NEW.rev,0,NEW.token,NEW.data WHERE NEW.state=0;
+                END;
+                CREATE TEMP TRIGGER unsent_delete AFTER DELETE ON temp.msgs WHEN OLD.own=1 BEGIN
+                    DELETE FROM spool WHERE peer=OLD.peer AND uid=OLD.uid;
+                END;")?;
+        } else {
+            sql.execute_batch(
+                "INSERT OR REPLACE INTO main.msgs SELECT * FROM spool; DELETE FROM spool;",
+            )?;
+        }
+        sql.execute_batch("COMMIT;")?;
         let db = Self {
             dir: dir.into(),
             keys,
@@ -203,16 +287,15 @@ impl Db {
             volatile,
         };
         db.put("me", &db.profile)?;
-        let persisted = db.sql.query_row(
-            "SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name='msgs'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )? > 0;
-        let mut q = db.sql.prepare(if persisted {
-            "SELECT 1 FROM main.msgs WHERE token=?"
-        } else {
-            "SELECT 1 WHERE ? IS NULL"
-        })?;
+        // Persist migration before any network task can observe the operation IDs.
+        for (id, c) in &db.contacts {
+            if c.sync.remote.is_empty() {
+                db.put(id, c)?;
+            }
+        }
+        let mut q = db.sql.prepare(
+            "SELECT 1 FROM main.msgs WHERE token=?1 UNION ALL SELECT 1 FROM spool WHERE token=?1",
+        )?;
         for item in fs::read_dir(dir.join("files"))?.flatten() {
             let n = item.file_name().to_string_lossy().to_string();
             if valid_uid(&n) && !q.exists([&n])? {
@@ -258,21 +341,56 @@ impl Db {
     }
     pub fn change(&mut self, id: &str, status: Status) -> Result<()> {
         let mut c = self.contacts.get(id).context("Нет контакта")?.clone();
+        if c.status == status {
+            return Ok(());
+        }
+        c.sync.advance();
+        c.sync.outstanding = !matches!(status, Status::Blocked | Status::Friend);
+        if status == Status::Removed {
+            c.sync.alias.clear();
+            c.sync.route = None;
+            c.verified = false;
+        }
         c.status = status;
         self.set(id, c)
     }
     pub fn add(&mut self, s: &str) -> Result<String> {
-        let id = display(parse(s)?);
-        ensure!(!self.contacts.contains_key(&id), "Контакт уже в списке");
-        self.set(
-            &id,
-            Contact {
-                name: id[..17].into(),
-                status: Status::Pending,
-                avatar: String::new(),
-                verified: false,
-            },
-        )?;
+        let (key, route) = decode_target(s)?;
+        let id = display(key);
+        ensure!(key != self.id(), "Это ваш собственный ID");
+        let mut contact = self.contacts.get(&id).cloned().unwrap_or_else(|| Contact {
+            name: id[..17].into(),
+            status: Status::Pending,
+            avatar: String::new(),
+            verified: false,
+            sync: SyncState::default(),
+        });
+        if !contact.sync.op.is_empty() {
+            ensure!(
+                contact.status != Status::Blocked,
+                "Сначала разблокируйте контакт."
+            );
+            match contact.status {
+                Status::Incoming => {
+                    contact.status = Status::Accepting;
+                    contact.sync.advance();
+                }
+                Status::Removed | Status::Cancelled | Status::Declined => {
+                    contact.status = Status::Pending;
+                    contact.sync.advance();
+                }
+                _ => ensure!(
+                    route.is_some(),
+                    "Контакт уже в списке. Откройте его или вставьте свежее приглашение."
+                ),
+            }
+        } else {
+            contact.sync.advance();
+        }
+        if let Some(r) = route {
+            contact.sync.route = Some(r);
+        }
+        self.set(&id, contact)?;
         Ok(id)
     }
     pub fn count(&self, id: &str, own: bool, state: u8) -> Result<usize> {
@@ -339,6 +457,16 @@ impl Db {
             .pop())
     }
     pub fn record(&self, id: &str, b: &Body, own: bool, token: &str) -> Result<bool> {
+        self.record_at(id, b, own, token, chrono::Utc::now().timestamp())
+    }
+    pub fn record_at(
+        &self,
+        id: &str,
+        b: &Body,
+        own: bool,
+        token: &str,
+        stamp: i64,
+    ) -> Result<bool> {
         ensure!(
             self.status(id) == Some(Status::Friend),
             "Сначала добавьте собеседника в контакты"
@@ -365,7 +493,12 @@ impl Db {
                 || b.deleted,
             "База достигла лимита"
         );
-        let now = chrono::Local::now().timestamp();
+        let clock = chrono::Utc::now().timestamp();
+        let now = if (946684800..=clock + 300).contains(&stamp) {
+            stamp
+        } else {
+            clock
+        };
         self.sql.execute("INSERT INTO msgs VALUES(?,?,?,?,?,0,?,?) ON CONFLICT(peer,uid,own) DO UPDATE SET data=excluded.data,state=0,rev=excluded.rev,token=excluded.token",params![id,b.uid,own,now,b.rev,token,data])?;
         if let Some(e) = old {
             if !e.token.is_empty() {
@@ -487,8 +620,15 @@ impl Db {
 impl Drop for Db {
     fn drop(&mut self) {
         if self.volatile {
-            for id in self.contacts.keys() {
-                let _ = self.clear(id);
+            if let Ok(mut stmt) = self
+                .sql
+                .prepare("SELECT token FROM temp.msgs WHERE token!='' AND (own=0 OR state>0)")
+            {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for token in rows.flatten().filter(|t| valid_uid(t)) {
+                        let _ = fs::remove_file(self.file(&token));
+                    }
+                }
             }
         }
     }

@@ -1,0 +1,18 @@
+running 14 tests
+test net::routes::tests::retry_is_bounded ... ok
+test net::routes::tests::direct_publication_filter ... ok
+test tests::signed_packages ... ignored, requires a signed release directory in PT_SIGNED_TEST_DIR
+test tests::network_reporting ... ok
+test tests::signed_route_integrity ... ok
+test tests::camera_codec ... ok
+test tests::external_id_round_trip ... ok
+test sound::tests::opus_roundtrip ... ok
+payload 59500 bytes, captured 81495 bytes
+test tests::contact_and_queue_lifecycle ... ok
+test net::sync::checks::lost_message_receipt_replay ... ok
+test net::sync::checks::crossed_requests_cancel_reordered_and_block ... ok
+test tests::remember_and_forget ... ok
+test net::sync::checks::durable_decision_drop_final_ack_restart ... ok
+test tests::wire ... ok
+
+test result: ok. 13 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.23s

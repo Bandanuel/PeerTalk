@@ -1,0 +1,13 @@
+Setup extracted identical EXE
+[PeerTalk]
+version=0.1.1
+First UI input idle True after 135 ms
+Working set 35,23 MiB, private 10,25 MiB
+Working set 35,23 MiB, private 10,25 MiB
+Working set 35,23 MiB, private 10,25 MiB
+Working set 35,23 MiB, private 10,25 MiB
+Working set 35,23 MiB, private 10,25 MiB
+CPU 0,18750 s over 10,07 seconds
+After closing main window, process running: True
+Uninstall removed EXE: True
+DPAPI profile persisted: True

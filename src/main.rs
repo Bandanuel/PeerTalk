@@ -107,31 +107,55 @@ fn friendly(error: &str) -> String {
         "Не удалось выполнить действие. Проверьте доступ к файлам и устройствам, затем повторите попытку.".into()
     }
 }
-fn diagnostic(status: &str) -> String {
-    let detail = match status {
-        "Локальная сеть" => {
-            "Работает только локальный поиск. Для связи через интернет измените настройки и перезапустите приложение."
-        }
-        "Relay подключён" => {
-            "Есть связь с ретранслятором. Поиск по ID проверяется при подключении к собеседнику. Для обмена оба приложения должны быть открыты."
-        }
-        "Relay отказал в доступе" => {
-            "Проверьте настройки своего сервера или оставьте адрес пустым для автоматического выбора."
-        }
-        "Несовместимая версия relay" => {
-            "Обновите приложение или верните автоматический выбор сервера."
-        }
-        "Ошибка сети" => {
-            "Не удалось запустить сеть. Проверьте параметры сети и перезапустите PeerTalk."
-        }
-        _ => {
-            "Прямое соединение может работать. Проверьте подключение к интернету и адреса в настройках. Попытки продолжаются автоматически."
-        }
-    };
-    format!(
-        "PeerTalk {} · Windows\n{status}\n{detail}",
-        env!("CARGO_PKG_VERSION")
+fn verify_package(path: &Path) -> Result<String> {
+    let mut sig = path.as_os_str().to_owned();
+    sig.push(".sig");
+    ensure!(
+        fs::metadata(&sig).is_ok_and(|m| m.len() <= 1024),
+        "Положите рядом с файлом его подпись .sig из релиза."
+    );
+    let doc = fs::read_to_string(sig)?;
+    let (body, encoded) = doc.rsplit_once('\n').context("Повреждена подпись.")?;
+    let data = BASE64
+        .decode(encoded.as_bytes())
+        .context("Повреждена подпись.")?;
+    let key = parse(include_str!("release.pub").trim())?;
+    key.verify(
+        format!("{body}\n").as_bytes(),
+        &iroh::Signature::from_bytes(data.as_slice().try_into().context("Неверная подпись.")?),
     )
+    .context("Подпись недействительна. Не запускайте этот файл.")?;
+    let parts: Vec<_> = body.lines().collect();
+    ensure!(
+        parts.len() == 4
+            && parts[0] == "PeerTalk/release/1"
+            && path.file_name().and_then(|v| v.to_str()) == Some(parts[2]),
+        "Проверьте имя и версию файла."
+    );
+    let ver = |s: &str| {
+        s.split('.')
+            .map(|n| n.parse::<u32>())
+            .collect::<std::result::Result<Vec<_>, _>>()
+    };
+    ensure!(
+        ver(parts[1])? >= ver(env!("CARGO_PKG_VERSION"))?,
+        "Обновление старее установленной версии."
+    );
+    let mut f = fs::File::open(path)?;
+    ensure!(
+        f.metadata()?.len() < 256 * 1024 * 1024,
+        "Слишком большой пакет."
+    );
+    let mut hash = blake3::Hasher::new();
+    std::io::copy(&mut f, &mut hash)?;
+    ensure!(
+        hash.finalize().to_hex().as_str() == parts[3],
+        "Файл был изменён. Не запускайте его."
+    );
+    Ok(format!(
+        "Подпись и содержимое проверены · PeerTalk {}",
+        parts[1]
+    ))
 }
 fn show_error(u: &Main, text: &str) {
     let msg = friendly(text);
@@ -277,6 +301,39 @@ impl Ui {
                 .unwrap_or_default()
                 .into(),
         );
+        if u.get_panel() == "diagnostic" {
+            u.set_diagnostic(core.diagnostics(&selected).into());
+        }
+        u.set_can_call(core.online(&selected).is_some());
+        u.set_detail(core.peer_status(&selected).into());
+        let connected = core.connected(&selected);
+        let net = core.network.lock().unwrap().clone();
+        u.set_running(connected);
+        u.set_network(
+            if connected {
+                core.route(&selected)
+            } else if !selected.is_empty() {
+                match core.db().status(&selected) {
+                    Some(Status::Blocked) => "Контакт заблокирован",
+                    Some(Status::Incoming) => "Входящий запрос",
+                    Some(Status::Declined | Status::Rejected | Status::Cancelled) => {
+                        "Нет активного чата"
+                    }
+                    _ => core.peer_status(&selected),
+                }
+            } else if net == "Ошибка сети" {
+                "Сеть не запущена"
+            } else if net == "Запуск сети…" {
+                "Запуск сети…"
+            } else if core.mode.lan_only {
+                "Локальный режим"
+            } else if core.mode.direct_only {
+                "Только прямое соединение"
+            } else {
+                "Сеть запущена"
+            }
+            .into(),
+        );
         let db = core.db();
         let p = &db.profile;
         let me = display(db.id());
@@ -288,14 +345,25 @@ impl Ui {
         let mut peers = vec![];
         let filter = u.get_lookup().to_lowercase();
         let mut current = Buddy::default();
-        let read = focus && !selected.is_empty() && db.read(&selected)? > 0;
+        let read = focus && db.status(&selected) == Some(Status::Friend) && db.read(&selected)? > 0;
         for (id, c) in &db.contacts {
+            if c.status == Status::Removed {
+                continue;
+            }
             let conn = core.online(id);
-            let online = conn.is_some();
+            let online = core.connected(id);
+            let label = if c.sync.alias.is_empty() {
+                &c.name
+            } else {
+                &c.sync.alias
+            };
             let unread = db.count(id, false, 0)?;
             let sub = match c.status {
                 Status::Incoming => "Запрос в контакты",
-                Status::Pending if core.delivered.lock().unwrap().contains(id) => "Ожидаем ответа",
+                Status::Delivered => "Ожидаем ответа",
+                Status::Accepting => "Ждём подтверждения",
+                Status::Cancelled => "Запрос отменён",
+                Status::Removed => continue,
                 Status::Pending => "Запрос в очереди",
                 Status::Declined => "Вы отклонили запрос",
                 Status::Rejected => "Запрос отклонён",
@@ -309,10 +377,13 @@ impl Ui {
                     "Печатает…"
                 }
                 Status::Friend if online => "В сети",
-                Status::Friend => "Не в сети",
+                Status::Friend => core.peer_status(id),
             };
             let status = match c.status {
-                Status::Pending => 0,
+                Status::Pending | Status::Delivered => 0,
+                Status::Accepting => 6,
+                Status::Cancelled => 7,
+                Status::Removed => continue,
                 Status::Incoming => 1,
                 Status::Friend => 2,
                 Status::Blocked => 3,
@@ -321,8 +392,8 @@ impl Ui {
             };
             let mut b = Buddy {
                 id: id.clone().into(),
-                who: c.name.clone().into(),
-                initial: short(&c.name, 1).to_uppercase().into(),
+                who: label.clone().into(),
+                initial: short(label, 1).to_uppercase().into(),
                 pic: avatar(&c.avatar),
                 online,
                 sub: sub.into(),
@@ -338,14 +409,10 @@ impl Ui {
                 current = b.clone();
                 if online && sub == "В сети" {
                     current.sub = format!(
-                        "В сети  ·  {}{}",
-                        if conn.unwrap().conn.paths().iter().any(|p| p.is_ip()) {
-                            "прямой канал"
-                        } else {
-                            "через relay"
-                        },
+                        "{}{}",
+                        core.route(id),
                         if c.verified {
-                            "  ·  ключ сверен"
+                            " · ключ сверен"
                         } else {
                             ""
                         }
@@ -355,6 +422,7 @@ impl Ui {
             }
             if !filter.is_empty()
                 && !c.name.to_lowercase().contains(&filter)
+                && !label.to_lowercase().contains(&filter)
                 && !id.to_lowercase().contains(&filter)
             {
                 continue;
@@ -758,6 +826,7 @@ impl Ui {
                 match action {
                     "delete"=>{let (uid,mine)=self.picked.borrow().clone();self.item(&uid,mine,"confirmed-delete")?;},
                     "block"=>c.update(&id,Status::Blocked)?,
+                    "remove"=>{ensure!(!c.sound.recording(),"Завершите запись перед удалением.");c.update(&id,Status::Removed)?;self.select(String::new())?;},
                     "clear"=>{
                         c.db().clear(&id)?;
                         self.photos.borrow_mut().clear();self.drafts.borrow_mut().remove(&id);
@@ -766,11 +835,27 @@ impl Ui {
                     _=>bail!("Действие недоступно.")
                 }
             }
-            "diagnostic"=>{u.set_diagnostic(diagnostic(&u.get_network()).into());self.panel("diagnostic","Состояние сети");}
+            "invite"=>{copy(&c.invite()?)?;note(&u,"Приглашение скопировано. Действует один час.");}
+            "check"=>{c.check(&id)?;u.set_diagnostic(c.diagnostics(&id).into());}
+            "cancel-request"=>c.update(&id,Status::Cancelled)?,
+            "remove"=>self.ask("remove","Удалить контакт","Убрать контакт из списка? История останется на этом компьютере. Для общения понадобится новое согласие."),
+            "verify-package"=>{
+                if let Some(path)=FileDialog::new().add_filter("PeerTalk",&["exe","zip"]).pick_file(){
+                    let weak=u.as_weak();u.set_busy("Проверяем подпись…".into());u.set_problem("".into());
+                    tokio::task::spawn_blocking(move||{
+                        let result=verify_package(&path);
+                        let _=weak.upgrade_in_event_loop(move|u|{
+                            u.set_busy("".into());
+                            match result{Ok(s)=>note(&u,s),Err(e)=>show_error(&u,&e.to_string())}
+                        });
+                    });
+                }
+            }
+            "diagnostic"=>{u.set_diagnostic(c.diagnostics(&id).into());self.panel("diagnostic","Состояние сети");}
             "copy-diag"=>{copy(&u.get_diagnostic())?;note(&u,"Диагностика скопирована");}
             "retry"=>{c.retry();note(&u,"Проверяем соединение…");}
             "decline" if c.db().status(&id)==Some(Status::Incoming)=>{c.update(&id,Status::Declined)?;}
-            "request-again" if c.db().status(&id)==Some(Status::Declined)=>{c.update(&id,Status::Pending)?;}
+            "request-again" if matches!(c.db().status(&id),Some(Status::Declined|Status::Cancelled))=>{c.update(&id,Status::Pending)?;}
             "read"=>{u.set_pinned(true);self.refresh()?;}
             "cancel-file"=>{let (uid,_)=c.transfer(&id).context("Передача завершена.")?;c.cancel(&id,&uid)?;note(&u,"Отправка остановлена.");}
             "send-image"=>{
@@ -854,12 +939,16 @@ impl Ui {
             }
             "key" => {
                 u.set_fingerprint(fingerprint(parse(&id)?).into());
+                if let Some(x)=c.db().contacts.get(&id){u.set_alias(x.sync.alias.clone().into());u.set_remote_name(x.name.clone().into());}
                 u.set_verified(c.db().contacts.get(&id).is_some_and(|p| p.verified));
                 self.panel("key", "Карточка контакта")
             }
             "verify" => {
                 let mut db = c.db();
                 let mut contact = db.contacts.get(&id).context("Нет контакта")?.clone();
+                let alias=u.get_alias().trim().to_owned();
+                ensure!(alias.is_empty()||valid_name(&alias),"Локальное имя должно содержать до 40 символов.");
+                contact.sync.alias=alias;
                 contact.verified = u.get_verified();
                 db.set(&id, contact)?;
                 drop(db);
@@ -966,6 +1055,7 @@ impl Ui {
                 u.set_popups(p.notifications);
                 u.set_tray(p.tray);
                 u.set_autorun(win::startup());
+                u.set_direct(p.direct_only);u.set_dht(p.dht);
                 u.set_local(p.lan_only);
                 u.set_lan(p.lan);
                 u.set_relay(p.relay.into());
@@ -978,6 +1068,7 @@ impl Ui {
                 p.sound = u.get_beep();
                 p.notifications = u.get_popups();
                 p.tray = u.get_tray();
+                p.direct_only=u.get_direct();p.dht=u.get_dht();
                 p.lan_only = u.get_local();
                 p.lan = u.get_lan();
                 p.relay = u.get_relay().trim().into();
@@ -991,7 +1082,7 @@ impl Ui {
                         "Укажите полный адрес HTTPS без пробелов и пароля или оставьте поле пустым.");
                 }
                 let restart={let db=c.db();let old=&db.profile;
-                    old.history!=p.history || old.lan!=p.lan || old.lan_only!=p.lan_only || old.relay!=p.relay || old.discovery!=p.discovery};
+                    old.direct_only!=p.direct_only || old.dht!=p.dht || old.history!=p.history || old.lan!=p.lan || old.lan_only!=p.lan_only || old.relay!=p.relay || old.discovery!=p.discovery};
                 win::set_startup(u.get_autorun())?;
                 c.db().configure(p)?;
                 close();
@@ -1075,7 +1166,14 @@ fn run() -> Result<()> {
     #[cfg(feature = "ui-audit")]
     let root = if let Some(dir) = &audit_dir {
         let p = dir.join("sandbox");
-        fs::create_dir(&p)?;
+        if std::env::var_os("PT_AUDIT_REOPEN").is_some() {
+            ensure!(
+                p.join("default").join("keys.dpapi").is_file(),
+                "Нет тестового профиля."
+            );
+        } else {
+            fs::create_dir(&p)?;
+        }
         p
     } else {
         base()?
@@ -1100,10 +1198,10 @@ fn run() -> Result<()> {
                     u.set_remote_frame(pixels(&b, video::W, video::H))
                 }
             }
-            Event::Network(s) => {
-                u.set_running(matches!(s.as_str(), "Relay подключён" | "Локальная сеть"));
-                u.set_diagnostic(diagnostic(&s).into());
-                u.set_network(s.into());
+            Event::Network(state) => {
+                if !state.is_empty() {
+                    u.invoke_refresh();
+                }
             }
         });
     });
@@ -1150,7 +1248,15 @@ fn run() -> Result<()> {
     u.on_validate_id(move || {
         let u = a.window();
         let raw = u.get_code();
-        let preview = parse(&raw).map(display).unwrap_or_else(|_| short(&raw, 90));
+        let preview = decode_target(&raw)
+            .map(|(k, r)| {
+                if r.is_some() {
+                    format!("Подписанное приглашение · {}", display(k))
+                } else {
+                    display(k)
+                }
+            })
+            .unwrap_or_else(|_| short(&raw, 90));
         if raw.contains(['\n', '\r', '\t']) {
             u.set_code(
                 parse(&raw)
@@ -1223,6 +1329,21 @@ fn run() -> Result<()> {
                     cc.wait_retry().await;
                 }
             }
+        }
+    });
+    let detail_timer = Timer::default();
+    let a = app.clone();
+    detail_timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
+        let u = a.window();
+        if !u.window().is_visible() {
+            return;
+        }
+        let id = a.id();
+        if u.get_panel() == "diagnostic" {
+            u.set_diagnostic(a.core.diagnostics(&id).into());
+        }
+        if a.core.connected(&id) && u.get_network().as_str() != a.core.route(&id) {
+            a.report(a.refresh());
         }
     });
     u.show()?;

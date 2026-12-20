@@ -242,3 +242,87 @@ impl Backup {
         Ok(serde_json::from_slice(&raw)?)
     }
 }
+
+// Invitations are short-lived route hints. The authenticated transport still pins the ID.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Routes {
+    pub until: i64,
+    pub udp: Vec<std::net::SocketAddr>,
+    pub tcp: Vec<std::net::SocketAddr>,
+}
+impl Routes {
+    pub fn fresh(&self) -> bool {
+        self.until > chrono::Utc::now().timestamp()
+    }
+    pub fn allowed(a: &std::net::SocketAddr) -> bool {
+        !a.ip().is_unspecified()
+            && !a.ip().is_multicast()
+            && !a.ip().is_loopback()
+            && a.port() >= 1024
+            && match a {
+                std::net::SocketAddr::V4(v) => !v.ip().is_broadcast() && !v.ip().is_link_local(),
+                std::net::SocketAddr::V6(v) => {
+                    !v.ip().is_unicast_link_local()
+                        && v.scope_id() == 0
+                        && v.ip().to_ipv4_mapped().is_none()
+                }
+            }
+    }
+}
+pub fn invitation(key: &SecretKey, r: Routes) -> Result<String> {
+    ensure!(
+        !r.udp.is_empty() || !r.tcp.is_empty(),
+        "Маршруты ещё не найдены. Попробуйте через несколько секунд."
+    );
+    let raw = serde_json::to_vec(&("PeerTalk/invite/2", display(key.public()), r))?;
+    let b64 = &data_encoding::BASE64URL_NOPAD;
+    Ok(format!(
+        "PTI2.{}.{}",
+        b64.encode(&raw),
+        b64.encode(&key.sign(&raw).to_bytes())
+    ))
+}
+pub fn decode_target(text: &str) -> Result<(EndpointId, Option<Routes>)> {
+    ensure!(
+        text.len() <= 4096,
+        "Вставлено слишком много текста. Скопируйте только ID или приглашение."
+    );
+    let compact: String = text
+        .chars()
+        .filter(|c| {
+            !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}' | '\u{2060}')
+        })
+        .collect();
+    let Some(body) = compact.strip_prefix("PTI2.") else {
+        return Ok((parse(text)?, None));
+    };
+    let err = "Приглашение повреждено. Попросите новое.";
+    let (data, sig) = body.split_once('.').context(err)?;
+    let raw = data_encoding::BASE64URL_NOPAD
+        .decode(data.as_bytes())
+        .context(err)?;
+    let sig = data_encoding::BASE64URL_NOPAD
+        .decode(sig.as_bytes())
+        .context(err)?;
+    let (kind, id, r): (String, String, Routes) = serde_json::from_slice(&raw).context(err)?;
+    let key = parse(&id)?;
+    ensure!(
+        kind == "PeerTalk/invite/2"
+            && r.udp.len() <= 8
+            && r.tcp.len() <= 8
+            && r.udp.iter().chain(r.tcp.iter()).all(Routes::allowed)
+            && !(r.udp.is_empty() && r.tcp.is_empty()),
+        err
+    );
+    key.verify(
+        &raw,
+        &iroh::Signature::from_bytes(sig.as_slice().try_into().context(err)?),
+    )
+    .context("Подпись приглашения неверна. Запросите новое приглашение.")?;
+    ensure!(
+        r.fresh() && r.until <= chrono::Utc::now().timestamp() + 3900,
+        "Приглашение истекло. Проверьте часы или запросите новое."
+    );
+    Ok((key, Some(r)))
+}

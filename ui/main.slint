@@ -12,6 +12,12 @@ export component Main inherits Window {
     in-out property <string> mini-id;
     in-out property <string> network;
     in-out property <bool> running;
+    in-out property <bool> direct;
+    in-out property <bool> dht;
+    in-out property <bool> can-call;
+    in-out property <string> detail;
+    in-out property <string> alias;
+    in-out property <string> remote-name;
     in-out property <[Buddy]> people;
     in-out property <[Line]> lines;
     in-out property <Buddy> peer;
@@ -55,6 +61,7 @@ export component Main inherits Window {
     callback find;
     private property <bool> chosen: peer.id!="";
     private property <bool> ready: chosen && peer.status==2;
+    private property <bool> old-history: chosen && peer.status==6 && lines.length>0;
     private property <bool> single: root.width < 774px || root.height < 312px;
     private property <bool> tiny: root.width < 520px;
     private property <bool> short-window: root.height < 470px;
@@ -244,8 +251,8 @@ export component Main inherits Window {
                                 Label{min-width:20px;text:root.peer.sub;color:root.peer.online?#628b39:#73826b;font-size:13px;}
                             }
                             if root.ready:Button{locked:root.panel!="";hint:"Найти сообщение";width:36px;icon:@image-url("search.svg");flat:true;clicked=>{root.searching=!root.searching;root.needle="";root.find();}}
-                            if root.ready:Button{locked:root.panel!="";width:root.tiny?36px:124px;green:true;hint:root.peer.online?"Позвонить":"Звонок доступен, когда контакт в сети";title:root.tiny?"":"Позвонить";icon:@image-url("phone.svg");enabled:root.peer.online && root.stage==0 && !root.recording;clicked=>{root.act("call");}}
-                            if root.ready:Button{locked:root.panel!="";hint:root.peer.online?"Видеозвонок":"Видеозвонок доступен, когда контакт в сети";width:36px;icon:@image-url("video.svg");enabled:root.peer.online && root.stage==0 && !root.recording;clicked=>{root.act("video");}}
+                            if root.ready:Button{locked:root.panel!="";width:root.tiny?36px:124px;green:true;hint:root.peer.online?"Позвонить":"Звонок доступен, когда контакт в сети";title:root.tiny?"":"Позвонить";icon:@image-url("phone.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("call");}}
+                            if root.ready:Button{locked:root.panel!="";hint:root.peer.online?"Видеозвонок":"Видеозвонок доступен, когда контакт в сети";width:36px;icon:@image-url("video.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("video");}}
                             Button{locked:root.panel!="";width:34px;flat:true;icon:@image-url("dots.svg");clicked=>{root.act("key");}}
                         }
                     }
@@ -253,20 +260,22 @@ export component Main inherits Window {
                     if root.searching && root.ready:Rectangle{height:root.short-window?38px:51px;background:#f4f8ed;
                         Field{locked:root.panel!="";initial-focus:true;width:parent.width - 32px;search:true;hint:"Найти в переписке";value<=>root.needle;edited=>{root.find();}}
                     }
-                    if !root.ready:ScrollView {horizontal-scrollbar-policy:always-off;
+                    if !root.ready && !root.old-history:ScrollView {width:min(parent.width,408px);cross-axis-self-alignment:center;horizontal-scrollbar-policy:always-off;
                         VerticalLayout{padding:12px;spacing:10px;alignment:center;
                             if !root.short-window:Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:76px;height:76px;}
-                            Label{text:root.peer.status==1?"Запрос в контакты":root.peer.status==3?"Контакт заблокирован":root.peer.status>=4?"Запрос отклонён":root.peer.sub;wrap:word-wrap;font-size:18px;font-weight:600;horizontal-alignment:center;}
-                            Label{text:root.peer.status==0?"Запрос повторится автоматически, когда вы оба будете в сети.":root.peer.status==1?"Сверьте ID с собеседником перед принятием запроса.":"Обмен сообщениями отключён.";wrap:word-wrap;horizontal-alignment:center;color:#718065;}
+                            Label{text:root.peer.status==1?"Запрос в контакты":root.peer.status==3?"Контакт заблокирован":root.peer.sub;wrap:word-wrap;font-size:18px;font-weight:600;horizontal-alignment:center;}
+                            Label{text:root.peer.status==0 || root.peer.status==6?root.detail+" · Повтор автоматически. Если связь не появится, обменяйтесь приглашениями через «Мой ID».":root.peer.status==1?"Сверьте ID с собеседником перед принятием запроса.":"Обмен сообщениями отключён.";wrap:word-wrap;horizontal-alignment:center;color:#718065;}
                             if root.peer.status==1:Button{locked:root.panel!="";title:"Принять";green:true;clicked=>{root.act("accept");}}
                             if root.peer.status==1:Button{locked:root.panel!="";title:"Отклонить";clicked=>{root.act("decline");}}
-                            if root.peer.status==0:Button{locked:root.panel!="";title:"Повторить попытку";clicked=>{root.act("retry");}}
-                            if root.peer.status==4:Button{locked:root.panel!="";title:"Отправить свой запрос";clicked=>{root.act("request-again");}}
+                            if root.peer.status==0:Button{locked:root.panel!="";title:"Отменить запрос";clicked=>{root.act("cancel-request");}}
+                            if root.peer.status==0 || root.peer.status==6:Button{locked:root.panel!="";title:"Повторить попытку";clicked=>{root.act("retry");}}
+                            if root.peer.status==4 || root.peer.status==7:Button{locked:root.panel!="";title:"Отправить свой запрос";clicked=>{root.act("request-again");}}
                             Button{locked:root.panel!="";title:"Сверить ID";clicked=>{root.act("key");}}
                             Button{locked:root.panel!="";title:root.peer.status==3?"Разблокировать":"Заблокировать";clicked=>{root.act("block");}}
                         }
                     }
-                    if root.ready:Rectangle{vertical-stretch:1;
+                    if root.old-history:Button{locked:root.panel!="";title:"Ждём подтверждения · Повторить";clicked=>{root.act("retry");}}
+                    if root.ready || root.old-history:Rectangle{vertical-stretch:1;
                         if root.lines.length==0:Label{text:root.needle==""?"Сообщений пока нет":"Совпадений нет";horizontal-alignment:center;color:#7e8b72;}
                         msgs:=ScrollView {horizontal-scrollbar-policy:always-off;
                             property <int> scroll-to-end: root.bottom;
@@ -359,12 +368,12 @@ export component Main inherits Window {
         Rule{background:#cad7b9;}
         Rectangle{height:29px;background:@linear-gradient(180deg,#f4f8ef,#e9efdf);
             HorizontalLayout {cross-axis-alignment:center;padding-left:13px;padding-right:14px;spacing:7px;
-                Rectangle{width:8px;height:8px;border-radius:5px;background:root.running?#82ae4c:#de7786;}
+                Rectangle{width:8px;height:8px;border-radius:5px;background:root.running?#82ae4c:#939f87;}
                 Label{text:root.network;font-size:12px;color:#556a46;min-width:36px;
                     TouchArea{mouse-cursor:pointer;clicked=>{root.act("diagnostic");}}}
                 Rectangle{horizontal-stretch:1;}
                 if root.ready && !root.tiny:Glyph{source:@image-url("lock.svg");width:14px;height:14px;}
-                if root.ready && !root.tiny:Label{text:root.peer.online?"Сквозное шифрование":"Сообщения останутся в очереди";font-size:12px;color:#566e43;}
+                if root.ready && !root.tiny:Label{text:root.peer.online?(root.can-call?"Сквозное шифрование":"TCP/TLS · без звонков"):"Сообщения останутся в очереди";font-size:12px;color:#566e43;}
                 Rectangle{width:11px;}
                 Button{locked:root.panel!="";title:"Сеть";flat:true;size:12px;height:25px;clicked=>{root.act("diagnostic");}}
             }
@@ -421,12 +430,13 @@ export component Main inherits Window {
                 }
                 if root.panel=="diagnostic":VerticalLayout{spacing:10px;
                     Label{wrap:word-wrap;text:root.diagnostic;font-size:13px;}
+                    if root.chosen && root.peer.status!=3:Button{size:13px;title:root.tiny?"Проверить связь":"Проверить соединение с собеседником";clicked=>{root.act("check");}}
                     Button{title:"Повторить подключение";green:true;clicked=>{root.act("retry");}}
                     Button{title:"Скопировать диагностику";clicked=>{root.act("copy-diag");}}
                     Button{title:"Настройки сети";clicked=>{root.act("settings");}}
                 }
                 if root.panel=="add":VerticalLayout{spacing:10px;
-                    Label{text:"Полный ID собеседника";font-weight:600;}
+                    Label{text:"ID или приглашение";font-weight:600;}
                     HorizontalLayout{spacing:6px;cross-axis-alignment:center;
                         code-input:=Field{initial-focus:true;value<=>root.code;hint:"PT-…";enter=>{root.act("request");}}
                         Button{title:"Вставить";clicked=>{code-input.paste-all();root.validate-id();}}
@@ -438,7 +448,7 @@ export component Main inherits Window {
                     Button{title:"Отправить запрос";berry:true;clicked=>{root.act("request");}}
                 }
                 if root.panel=="settings":VerticalLayout{spacing:4px;
-                    Check{caption:"Сохранять историю на этом компьютере";value<=>root.keep;}
+                    Check{caption:"Сохранять историю после доставки";value<=>root.keep;}
                     Check{caption:"Звуки сообщений и звонков";value<=>root.beep;}
                     Check{caption:"Показывать уведомления";value<=>root.popups;}
                     Check{caption:"При закрытии сворачивать в трей";value<=>root.tray;}
@@ -446,9 +456,12 @@ export component Main inherits Window {
                     Rule{}
                     Check{caption:"Обнаружение устройств в локальной сети";value<=>root.lan;}
                     Check{caption:"Только локальная сеть";value<=>root.local;}
-                    if !root.local:Field{hint:"Свой relay · https://…";value<=>root.relay;}
+                    if !root.local:Check{caption:"Только прямое соединение";value<=>root.direct;}
+                    if !root.local:Check{caption:"Распределённый поиск DHT";value<=>root.dht;}
+                    if root.direct && !root.local:Label{wrap:word-wrap;font-size:13px;color:#6a774d;text:"Relay выключен. Публичные адреса могут публиковаться для поиска. При строгом NAT прямой путь может быть недоступен.";}
+                    if !root.local && !root.direct:Field{hint:"Свой relay · https://…";value<=>root.relay;}
                     if !root.local:Field{hint:"Свой Pkarr discovery · https://…/pkarr";value<=>root.discovery;}
-                    Label{text:"По умолчанию в интернете используются службы Iroh. Изменения сети и истории действуют после перезапуска.";wrap:word-wrap;font-size:13px;color:#647558;}
+                    Label{text:"Очередь хранится до доставки. Сеть и история изменятся после перезапуска.";wrap:word-wrap;font-size:13px;color:#647558;}
                     Rectangle{height:6px;}
                     Button{title:"Сохранить";green:true;clicked=>{root.act("apply");}}
                 }
@@ -476,19 +489,25 @@ export component Main inherits Window {
                     Label{text:root.panel=="id"?"Ваш идентификатор":root.peer.who;font-weight:600;wrap:word-wrap;}
                     Label{text:root.panel=="id"?root.my-id:root.peer.id;wrap:word-wrap;font-family:"Consolas";color:#57703c;}
                     Button{title:"Скопировать ID";icon:@image-url("copy.svg");green:true;clicked=>{root.act(root.panel=="id"?"copy":"copy-peer");}}
+                    if root.panel=="id":Button{title:"Скопировать приглашение";clicked=>{root.act("invite");}}
+                    if root.panel=="id":Label{wrap:word-wrap;font-size:13px;color:#697a57;text:"Приглашение содержит IP-адреса и порты. Действует 1 час. Передавайте его только собеседнику.";}
+                    if root.panel=="key":Label{wrap:word-wrap;text:"Имя в профиле · "+root.remote-name;}
+                    if root.panel=="key":Field{hint:"Локальное имя";value<=>root.alias;enter=>{root.act("verify");}}
                     Label{text:"Отпечаток ключа";font-weight:600;}
                     Label{text:root.fingerprint;font-family:"Consolas";wrap:word-wrap;}
                     Label{text:"Сравните отпечатки по другому каналу связи, прежде чем обмениваться личными данными.";wrap:word-wrap;color:#6c7c60;}
                     if root.panel=="key":Check{caption:"Я сверил отпечаток";value<=>root.verified;}
                     if root.panel=="key":VerticalLayout {spacing:6px;
                         Button{title:"Сохранить";clicked=>{root.act("verify");}}
+                        Button{title:"Удалить контакт";clicked=>{root.act("remove");}}
                         Button{title:"Очистить чат";clicked=>{root.act("clear");}}
                         Button{title:root.peer.status==3?"Разблокировать":"Заблокировать";clicked=>{root.act("block");}}
                     }
                 }
                 if root.panel=="about":VerticalLayout{spacing:11px;
+                    Button{title:"Проверить файл обновления";clicked=>{root.act("verify-package");}}
                     Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:75px;height:75px;}
-                    Label{wrap:word-wrap;text:"PeerTalk 0.1.1  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
+                    Label{wrap:word-wrap;text:"PeerTalk 0.2.0  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
                     Label{text:"Переписка и звонки идут через зашифрованное соединение между устройствами. Для доставки оба приложения должны быть открыты.";wrap:word-wrap;}
                     Label{text:"При прямой связи собеседнику виден ваш IP. Службы поиска и ретрансляторы видят сетевые метаданные. Локальный поиск публикует ID в вашей сети.";wrap:word-wrap;color:#68765c;}
                     Button{title:"Настройки сети";clicked=>{root.act("settings");}}

@@ -1,0 +1,4 @@
+PASS interrupted accept, both processes restarted and probe, local removal
+PASS migration, original IDs and pending delivery and probe, local removal
+PASS 0.1.1 and 0.2.0 show incompatibility on upgraded client
+PASS invitation, cancel, renew, decline, reciprocal request, block, unblock

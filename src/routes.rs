@@ -1,0 +1,657 @@
+use super::*;
+use futures_util::StreamExt;
+use iroh::{
+    TransportAddr,
+    address_lookup::{AddrFilter, AddressLookup},
+    endpoint::ConnectOptions,
+};
+use iroh_mainline_address_lookup::DhtAddressLookup;
+use std::{net::SocketAddr, time::SystemTime};
+
+#[derive(Default)]
+struct Attempt {
+    due: Option<Instant>,
+    fails: u8,
+    phase: &'static str,
+    error: &'static str,
+    lookup: &'static str,
+    check: &'static str,
+}
+#[derive(Default)]
+pub struct Routing {
+    attempts: Mutex<HashMap<String, Attempt>>,
+    addresses: Mutex<Option<Routes>>,
+    dht: Mutex<Option<DhtAddressLookup>>,
+    bootstrap: Mutex<&'static str>,
+    bootstrap_dns: Mutex<Option<usize>>,
+    probe: Mutex<&'static str>,
+    pub(super) ready: Mutex<bool>,
+    checks: Mutex<HashMap<String, bool>>,
+}
+fn backoff(failures: u8, jitter: u8) -> Duration {
+    Duration::from_millis(
+        (2000u64 << failures.saturating_sub(1).min(6)).min(120000) * (850 + jitter as u64) / 1000,
+    )
+}
+impl Routing {
+    fn modify(&self, id: &str, f: impl FnOnce(&mut Attempt)) {
+        let mut map = self.attempts.lock().unwrap();
+        if map.len() < 320 || map.contains_key(id) {
+            f(map.entry(id.to_owned()).or_default());
+        }
+    }
+    pub(super) fn expedite(&self, id: &str) {
+        self.modify(id, |a| {
+            a.due = None;
+            a.fails = 0;
+            a.error = "";
+        })
+    }
+    pub(super) fn reset(&self) {
+        for a in self.attempts.lock().unwrap().values_mut() {
+            a.due = None;
+        }
+    }
+    pub(super) fn success(&self, id: &str) {
+        self.modify(id, |a| {
+            a.phase = "";
+            a.error = "";
+            a.fails = 0;
+            a.due = Some(Instant::now() + Duration::from_secs(35));
+            if !a.check.is_empty() {
+                a.check = "Получен ответ на согласование";
+            }
+        })
+    }
+    pub(super) fn sent(&self, id: &str) {
+        self.modify(id, |a| a.phase = "Запрос отправлен · ждём получения");
+    }
+    pub(super) fn pong(&self, id: &str) {
+        self.modify(id, |a| {
+            if a.check == "Ожидание ответа TLS" {
+                a.check = "Ответ получен по TCP/TLS";
+            }
+        })
+    }
+    pub(super) fn lost(&self, id: &str) {
+        self.modify(id, |a| {
+            a.phase = "Восстановление связи";
+            a.due = Some(Instant::now() + Duration::from_secs(1));
+        })
+    }
+    pub(super) fn incompatible(&self, id: &str) {
+        self.modify(id, |a| {
+            a.error = "Нужна версия 0.2 или новее на обоих ПК";
+            a.phase = "";
+            a.fails = 5;
+            a.due = Some(Instant::now() + Duration::from_secs(120));
+        })
+    }
+    fn failed(&self, id: &str, reason: &'static str) {
+        self.modify(id, |a| {
+            a.phase = "";
+            a.error = reason;
+            a.fails = a.fails.saturating_add(1);
+            a.due = Some(Instant::now() + backoff(a.fails, random::<1>()[0]));
+            if !a.check.is_empty() {
+                a.check = "Нет ответа от собеседника";
+            }
+        })
+    }
+    fn due(&self, id: &str) -> Instant {
+        self.attempts
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(|v| v.due)
+            .unwrap_or_else(Instant::now)
+    }
+}
+fn is_direct(c: &Connection) -> bool {
+    c.paths().iter().any(|p| p.is_selected() && p.is_ip())
+}
+// Exclude shared carrier ranges, reserved and documentation addresses from
+// direct-mode publication even if a local interface reports one of them.
+fn publishable(ip: &SocketAddr) -> bool {
+    if private(ip) || !Routes::allowed(ip) {
+        return false;
+    }
+    match ip.ip() {
+        std::net::IpAddr::V4(v) => {
+            let [a, b, c, _] = v.octets();
+            a != 0
+                && a < 224
+                && !(a == 100 && (64..=127).contains(&b))
+                && !(a == 198 && (b == 18 || b == 19))
+                && !v.is_documentation()
+                && !(a == 192 && b == 0 && c == 0)
+        }
+        std::net::IpAddr::V6(v) => {
+            v.segments()[0] & 0xe000 == 0x2000 && v.segments()[..2] != [0x2001, 0xdb8]
+        }
+    }
+}
+fn private(a: &SocketAddr) -> bool {
+    match a.ip() {
+        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_loopback(),
+        std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback(),
+    }
+}
+impl Core {
+    pub fn connected(&self, id: &str) -> bool {
+        self.online(id).is_some() || self.tcp.lock().unwrap().contains_key(id)
+    }
+    pub fn route(&self, id: &str) -> &'static str {
+        if let Some(l) = self.online(id) {
+            if is_direct(&l.conn) {
+                "Прямое соединение · QUIC"
+            } else if l.conn.paths().iter().any(|p| p.is_selected() && !p.is_ip()) {
+                "Защищённая связь через relay"
+            } else {
+                "Выбор маршрута"
+            }
+        } else if self.tcp.lock().unwrap().contains_key(id) {
+            "Прямое соединение · TCP/TLS"
+        } else {
+            "Нет соединения"
+        }
+    }
+    pub fn peer_status(&self, id: &str) -> &'static str {
+        if self.connected(id) {
+            return self.route(id);
+        }
+        let map = self.routing.attempts.lock().unwrap();
+        if let Some(a) = map.get(id) {
+            if !a.phase.is_empty() {
+                return a.phase;
+            }
+            if !a.error.is_empty() {
+                return a.error;
+            }
+        }
+        "Ожидание подключения"
+    }
+    pub fn invite(&self) -> Result<String> {
+        let mut hints = self
+            .routing
+            .addresses
+            .lock()
+            .unwrap()
+            .clone()
+            .context("Сеть ещё запускается.")?;
+        hints.until = chrono::Utc::now().timestamp() + 3600;
+        invitation(&self.db().keys.secret, hints)
+    }
+    pub fn check(&self, id: &str) -> Result<()> {
+        ensure!(!id.is_empty(), "Сначала выберите собеседника.");
+        ensure!(
+            self.db().status(id).is_some_and(Status::consent),
+            "Проверить связь можно после отправки или принятия запроса."
+        );
+        {
+            let mut checks = self.routing.checks.lock().unwrap();
+            ensure!(!checks.contains_key(id), "Проверка уже идёт.");
+            ensure!(checks.len() < 8, "Дождитесь завершения проверок.");
+            checks.insert(id.into(), false);
+        }
+        self.routing.modify(id, |a| a.check = "Проверяем маршруты…");
+        self.dial.notify_one();
+        Ok(())
+    }
+    pub fn diagnostics(&self, id: &str) -> String {
+        let db = self.db();
+        let addr = self.routing.addresses.lock().unwrap();
+        let count = addr.as_ref().map(|r| r.udp.len()).unwrap_or_default();
+        let listener = addr.as_ref().is_some_and(|r| !r.tcp.is_empty());
+        drop(addr);
+        let lan = if self.mode.lan {
+            "mDNS включён"
+        } else {
+            "mDNS выключен"
+        };
+        let state = self.network.lock().unwrap().clone();
+        let dht = if self.mode.lan_only || !self.mode.dht {
+            "выключен"
+        } else if self.routing.dht.lock().unwrap().is_some() {
+            "поиск включён"
+        } else {
+            "не запущен"
+        };
+        let messages = db
+            .contacts
+            .keys()
+            .filter_map(|id| db.count(id, true, 0).ok())
+            .sum::<usize>();
+        let pending = db.contacts.values().filter(|x| x.sync.outstanding).count();
+        let mut s = format!(
+            "PeerTalk {} · Windows · протокол 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}",
+            env!("CARGO_PKG_VERSION"),
+            if listener {
+                "приём включён"
+            } else {
+                "нет адреса"
+            },
+            *self.routing.bootstrap.lock().unwrap(),
+            *self.routing.probe.lock().unwrap(),
+            state
+        );
+        if let Some(n) = *self.routing.bootstrap_dns.lock().unwrap() {
+            s.push_str(&format!("\nDNS начальных узлов DHT · {n} из 4"));
+        }
+        if let Some(x) = db.contacts.get(id) {
+            let seen = chrono::DateTime::from_timestamp(x.sync.last_seen, 0)
+                .filter(|d| d.timestamp() > 0)
+                .map(|v| {
+                    v.with_timezone(&chrono::Local)
+                        .format("%d.%m %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_else(|| "ещё не было".into());
+            let status = self.peer_status(id);
+            let connected = self.connected(id);
+            let m = self.routing.attempts.lock().unwrap();
+            let next = m
+                .get(id)
+                .and_then(|a| a.due)
+                .filter(|_| !connected && (x.status.consent() || x.sync.outstanding))
+                .map(|t| {
+                    format!(
+                        "{} с",
+                        t.saturating_duration_since(Instant::now()).as_secs()
+                    )
+                })
+                .unwrap_or_else(|| "—".into());
+            s.push_str(&format!(
+                "\nСобеседник · {status}\nПоследняя связь · {seen}\nСледующая попытка · {next}"
+            ));
+            if let Some(a) = m.get(id) {
+                for v in [a.lookup, a.error, a.check] {
+                    if !v.is_empty() && v != status {
+                        s.push('\n');
+                        s.push_str(v);
+                    }
+                }
+            }
+        }
+        if self.mode.direct_only || self.mode.lan_only {
+            s.push_str("\nРетрансляция выключена. Если прямой путь недоступен, обменяйтесь свежими приглашениями.");
+        }
+        s
+    }
+    pub(super) fn remember(&self, id: &str, conn: &Connection) {
+        let mut ips = Vec::new();
+        for path in conn.paths().iter() {
+            if let TransportAddr::Ip(a) = path.remote_addr() {
+                if Routes::allowed(a) {
+                    ips.push(*a);
+                }
+            }
+        }
+        if ips.is_empty() {
+            return;
+        }
+        let mut db = self.db();
+        if let Some(mut x) = db
+            .contacts
+            .get(id)
+            .cloned()
+            .filter(|x| !matches!(x.status, Status::Blocked | Status::Removed))
+        {
+            let old = x.sync.route.take().filter(Routes::fresh);
+            if old.as_ref().is_some_and(|r| {
+                ips.iter().all(|ip| r.udp.contains(ip))
+                    && r.until > chrono::Utc::now().timestamp() + 1800
+            }) {
+                return;
+            }
+            let tcp = old.as_ref().map(|r| r.tcp.clone()).unwrap_or_default();
+            if let Some(prev) = &old {
+                for a in &prev.udp {
+                    if !ips.contains(a) {
+                        ips.push(*a)
+                    }
+                }
+            }
+            ips.truncate(8);
+            let until = if !tcp.is_empty() {
+                old.unwrap().until
+            } else {
+                chrono::Utc::now().timestamp() + 86400
+            };
+            x.sync.route = Some(Routes {
+                until,
+                udp: ips,
+                tcp,
+            });
+            let _ = db.set(id, x);
+        }
+    }
+}
+pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
+    *c.routing.ready.lock().unwrap() = true;
+    *c.routing.bootstrap.lock().unwrap() = "нет данных";
+    *c.routing.probe.lock().unwrap() = "нет данных";
+    let ports = if forced {
+        vec![]
+    } else {
+        tcp::listen(c, e).await.unwrap_or_default()
+    };
+    if c.mode.dht && !c.mode.lan_only {
+        let core = c.clone();
+        let ep = e.clone();
+        tokio::spawn(async move {
+            let mut b = DhtAddressLookup::builder().secret_key(ep.secret_key().clone());
+            // Default DHT hints include relay addresses only. Direct mode opts into IP publication.
+            if core.mode.direct_only {
+                b = b.addr_filter(AddrFilter::new(|addrs| {
+                    std::borrow::Cow::Owned(
+                        addrs
+                            .iter()
+                            .filter(|a| matches!(a,TransportAddr::Ip(ip) if publishable(ip)))
+                            .cloned()
+                            .collect(),
+                    )
+                }));
+            }
+            if let Ok(Ok(service)) = tokio::task::spawn_blocking(move || b.build()).await {
+                if let Ok(list) = ep.address_lookup() {
+                    list.add(service.clone());
+                    *core.routing.dht.lock().unwrap() = Some(service);
+                    core.dial.notify_one();
+                }
+            } else {
+                core.log("DHT_UNAVAILABLE");
+            }
+        });
+    }
+    let e = e.clone();
+    let c = c.clone();
+    tokio::spawn(async move {
+        let mut addr = e.watch_addr();
+        let mut report = e.net_report();
+        let mut previous = SystemTime::now();
+        let mut prev = addr.get();
+        loop {
+            let now = addr.get();
+            let mut udp: Vec<_> = now
+                .ip_addrs()
+                .copied()
+                .filter(Routes::allowed)
+                .take(8)
+                .collect();
+            if let Some(r) = report.get() {
+                *c.routing.probe.lock().unwrap() = match (r.udp_v4, r.udp_v6) {
+                    (true, true) => "UDP v4 и v6",
+                    (false, true) => "UDP v6",
+                    (true, false) => "UDP v4",
+                    _ => "UDP не подтверждён",
+                };
+                for a in [
+                    r.global_v4.map(SocketAddr::V4),
+                    r.global_v6.map(SocketAddr::V6),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if Routes::allowed(&a) && !udp.contains(&a) {
+                        udp.insert(0, a);
+                    }
+                }
+            }
+            udp.truncate(8);
+            let tcp = udp
+                .iter()
+                .filter_map(|a| {
+                    ports
+                        .iter()
+                        .find(|(v, _)| *v == a.is_ipv4())
+                        .map(|(_, p)| SocketAddr::new(a.ip(), *p))
+                })
+                .collect();
+            *c.routing.addresses.lock().unwrap() = Some(Routes { udp, tcp, until: 0 });
+            let resumed = previous
+                .elapsed()
+                .is_ok_and(|t| t > Duration::from_secs(40));
+            if resumed {
+                e.network_change().await;
+            }
+            if resumed || prev.ip_addrs().ne(now.ip_addrs()) {
+                c.routing.reset();
+                c.dial.notify_one();
+            }
+            prev = now;
+            previous = SystemTime::now();
+            tokio::select! {v=addr.updated()=>if v.is_err(){break},v=report.updated()=>if v.is_err(){break},_=e.closed()=>break,_=sleep(Duration::from_secs(15))=>()}
+        }
+    });
+}
+
+async fn inspect(c: Shared, e: Endpoint, id: String) {
+    let Ok(pk) = parse(&id) else { return };
+    if let Ok(service) = e.address_lookup() {
+        let mut list = Box::pin(service.resolve(pk));
+        let found = matches!(
+            timeout(Duration::from_secs(4), list.next()).await,
+            Ok(Some(Ok(Ok(_))))
+        );
+        c.routing.modify(&id, |a| {
+            a.lookup = if found {
+                "Поиск по ID · адрес найден"
+            } else {
+                "Поиск по ID · нет ответа за 4 с"
+            }
+        });
+    }
+    let dht = c.routing.dht.lock().unwrap().clone();
+    if let Some(dht) = dht {
+        // Names from the pinned n0-mainline DEFAULT_BOOTSTRAP_NODES. Count
+        // DNS responses separately from a verified DHT lookup or peer reply.
+        let nodes = [
+            "router.bittorrent.com:6881",
+            "dht.transmissionbt.com:6881",
+            "dht.libtorrent.org:25401",
+            "relay.pkarr.org:6881",
+        ];
+        let dns = futures_util::future::join_all(nodes.into_iter().map(|node| async move {
+            timeout(Duration::from_secs(3), tokio::net::lookup_host(node))
+                .await
+                .is_ok_and(|v| v.is_ok_and(|mut ips| ips.next().is_some()))
+        }))
+        .await;
+        *c.routing.bootstrap_dns.lock().unwrap() = Some(dns.into_iter().filter(|v| *v).count());
+        if let Some(mut stream) = dht.resolve(pk) {
+            let answer = timeout(Duration::from_secs(5), stream.next()).await;
+            *c.routing.bootstrap.lock().unwrap() = if matches!(answer, Ok(Some(Ok(_)))) {
+                "получена подписанная запись DHT"
+            } else {
+                "не подтверждён"
+            };
+        }
+    }
+    if let Some(l) = c.online(&id) {
+        let ping = async {
+            let (mut s, mut r) = l.conn.open_bi().await?;
+            transmit(&c, &id, None, &mut s, &mut r).await
+        };
+        let ok = matches!(timeout(Duration::from_secs(6), ping).await, Ok(Ok(())));
+        c.routing.modify(&id, |a| {
+            a.check = if ok {
+                "Ответ на проверку получен"
+            } else {
+                "Нет ответа на проверку"
+            }
+        });
+        if !ok
+            && c.online(&id)
+                .is_some_and(|v| v.conn.stable_id() == l.conn.stable_id())
+        {
+            c.drop_peer(&id);
+            c.wake(&id);
+        }
+    } else if c.connected(&id) {
+        c.routing.modify(&id, |a| a.check = "Ожидание ответа TLS");
+        c.wake(&id);
+    } else {
+        c.routing.expedite(&id);
+        c.routing
+            .modify(&id, |a| a.check = "Проверяем подключение…");
+        c.dial.notify_one();
+    }
+    c.routing.checks.lock().unwrap().remove(&id);
+    c.changed();
+}
+
+pub(super) async fn scheduler(c: Shared, e: Endpoint) {
+    let permits = Arc::new(Semaphore::new(8));
+    loop {
+        for (id, started) in c.routing.checks.lock().unwrap().iter_mut() {
+            if !*started {
+                *started = true;
+                tokio::spawn(inspect(c.clone(), e.clone(), id.clone()));
+            }
+        }
+        let mut due: Vec<_> = {
+            let db = c.db();
+            db.contacts
+                .iter()
+                .filter(|(_, x)| x.status.consent() || x.sync.outstanding)
+                .map(|(id, x)| {
+                    (
+                        c.routing.due(id),
+                        id.clone(),
+                        x.sync.route.clone().filter(Routes::fresh),
+                    )
+                })
+                .collect()
+        };
+        due.sort_by_key(|r| r.0);
+        let mut delay = Duration::from_secs(300);
+        for (when, id, hints) in due {
+            if c.connected(&id) || c.connecting.lock().unwrap().contains(&id) {
+                continue;
+            }
+            if when > Instant::now() {
+                delay = delay.min(when.saturating_duration_since(Instant::now()));
+                break;
+            }
+            let Ok(slot) = permits.clone().try_acquire_owned() else {
+                delay = Duration::from_secs(1);
+                break;
+            };
+            let Ok(pk) = parse(&id) else { continue };
+            c.connecting.lock().unwrap().insert(id.clone());
+            c.routing.modify(&id, |a| {
+                a.phase = "Подключение…";
+                a.due = None;
+            });
+            let mut target = c
+                .routes
+                .lock()
+                .unwrap()
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| EndpointAddr::new(pk));
+            let mut alt = vec![];
+            if let Some(h) = hints {
+                for ip in h.udp {
+                    if !c.mode.lan_only || private(&ip) {
+                        target = target.with_ip_addr(ip);
+                    }
+                }
+                alt = h
+                    .tcp
+                    .into_iter()
+                    .filter(|a| !c.mode.lan_only || private(a))
+                    .collect();
+            }
+            let c = c.clone();
+            let e = e.clone();
+            tokio::spawn(async move {
+                c.changed();
+                let direct = c.mode.direct_only || c.mode.lan_only;
+                let quic = async {
+                    let options =
+                        ConnectOptions::new().with_additional_alpns(vec![LEGACY.to_vec()]);
+                    let link = e.connect_with_opts(target, ALPN, options).await?.await?;
+                    ensure!(link.remote_id() == pk, "Ключ не совпал");
+                    Ok::<_, anyhow::Error>(link)
+                };
+                let has_tcp = !alt.is_empty();
+                let tcp = async {
+                    if alt.is_empty() {
+                        return std::future::pending().await;
+                    }
+                    sleep(Duration::from_millis(900)).await;
+                    let mut jobs = futures_util::stream::FuturesUnordered::new();
+                    for addr in alt.into_iter().take(4) {
+                        jobs.push(tcp::connect(&c, pk, addr));
+                    }
+                    while let Some(x) = jobs.next().await {
+                        if let Ok(s) = x {
+                            return Ok(s);
+                        }
+                    }
+                    Err(anyhow!("TCP недоступен"))
+                };
+                let attempt = async {
+                    tokio::pin!(quic, tcp);
+                    tokio::select! {
+                        result=&mut quic=>match result{Ok(l)=>Ok(Ok(l)),Err(x) if !has_tcp=>Err(x),Err(_)=>tcp.await.map(Err)},
+                        result=&mut tcp=>match result{Ok(l)=>Ok(Err(l)),Err(_)=>quic.await.map(Ok)}
+                    }
+                };
+                let result = timeout(
+                    Duration::from_secs(if c.mode.lan_only { 10 } else { 35 }),
+                    attempt,
+                )
+                .await;
+                drop(slot);
+                let ok = match result {
+                    Ok(Ok(Ok(link))) => session(c.clone(), link, true).await.is_ok(),
+                    Ok(Ok(Err(s))) => tcp::run(c.clone(), e.clone(), id.clone(), s, true, None)
+                        .await
+                        .is_ok(),
+                    _ => false,
+                };
+                if !ok && !c.connected(&id) {
+                    c.log("DIAL_OR_ACK_FAILED");
+                    c.routing.failed(
+                        &id,
+                        if direct {
+                            "Прямой путь не найден"
+                        } else {
+                            "Собеседник недоступен"
+                        },
+                    );
+                }
+                c.connecting.lock().unwrap().remove(&id);
+                c.dial.notify_one();
+                c.changed();
+            });
+        }
+        tokio::select! {_=sleep(delay)=>(),_=c.dial.notified()=>(),_=c.retry.notified()=>{e.network_change().await;},_=e.closed()=>break}
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn direct_publication_filter() {
+        for ip in [
+            "100.64.1.2:2345",
+            "192.168.7.8:3344",
+            "[fd00::1]:3355",
+            "[2001:db8::1]:5000",
+            "198.18.1.2:2345",
+        ] {
+            assert!(!publishable(&ip.parse().unwrap()));
+        }
+        assert!(publishable(&"8.8.8.8:45678".parse().unwrap()));
+    }
+    #[test]
+    fn retry_is_bounded() {
+        assert!(backoff(1, 0) < backoff(4, 0));
+        assert!(backoff(250, 255) < Duration::from_secs(135));
+        assert_ne!(backoff(2, 4), backoff(2, 180));
+    }
+}

@@ -1,0 +1,25 @@
+Поиск ретранслятора…
+OK backup, bad password, ID, damaged ciphertext, unsafe path & size
+Поиск ретранслятора…
+OK other process
+OK other process
+OK contact request
+OK authenticated session
+route Прямое соединение · QUIC
+OK authenticated session
+route Прямое соединение · QUIC
+OK initial message
+OK read receipt
+OK edit delivered
+OK edited
+OK incoming attachment
+OK encrypted DB, replay, tombstone, exact streamed attachment and encrypted storage
+OK deleted & file acknowledged
+OK reverse reply
+OK reverse read receipt
+OK disconnect
+OK queued while offline
+OK offline queue drained
+OK same identity after restart, message received
+OK finished
+PASS bad-relay

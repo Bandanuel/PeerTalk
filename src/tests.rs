@@ -23,13 +23,31 @@ fn remember_and_forget() -> Result<()> {
     let peer = db.add(&display(other))?;
     db.change(&peer, Status::Friend)?;
     db.attach(&peer, "kept.txt".into(), false, 3, &b"123"[..])?;
+    let file = db.next(&peer)?.unwrap();
+    assert!(db.ack(&peer, &file.body.uid, file.body.rev, true, 1)?);
     let mut p = db.profile.clone();
     p.history = false;
     db.configure(p.clone())?;
     drop(db);
-    let mut db = Db::load(&path)?;
+    let db = Db::load(&path)?;
     assert!(db.history(&peer, 10, "")?.is_empty());
-    db.record(&peer, &Body::new("temporary".into()), true, "")?;
+    let mut temporary = Body::new("temporary".into());
+    db.record(&peer, &temporary, true, "")?;
+    temporary.rev += 1;
+    temporary.text = "edited".into();
+    db.record(&peer, &temporary, true, "")?;
+    db.attach(&peer, "queued.txt".into(), false, 3, &b"456"[..])?;
+    drop(db);
+    let mut db = Db::load(&path)?;
+    assert_eq!(db.count(&peer, true, 0)?, 2);
+    let msg = db.get(&peer, &temporary.uid, true)?.unwrap();
+    assert_eq!(msg.body.text, "edited");
+    assert!(db.ack(&peer, &temporary.uid, temporary.rev, true, 1)?);
+    let file = db.next(&peer)?.unwrap();
+    let mut bytes = vec![];
+    db.extract(&file, &mut bytes)?;
+    assert_eq!(bytes, b"456");
+    db.cancel_attachment(&peer, &file.body.uid)?;
     p.history = true;
     db.configure(p)?;
     drop(db);
@@ -46,7 +64,7 @@ fn remember_and_forget() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wire() -> Result<()> {
     timeout(Duration::from_secs(15), async {
-        let alpn = b"peertalk/1";
+        let alpn = b"peertalk/2";
         let a = Endpoint::builder(presets::Minimal)
             .alpns(vec![alpn.to_vec()])
             .bind()
@@ -62,11 +80,14 @@ async fn wire() -> Result<()> {
             .copied()
             .context("IPv4")?;
         // Capture only traffic the two test endpoints send to our own UDP forwarder.
-        let socket = UdpSocket::bind((dst.ip(), 0)).await?;
+        let socket = Arc::new(UdpSocket::bind((dst.ip(), 0)).await?);
         let route = socket.local_addr()?;
         let captured = Arc::new(Mutex::new(Vec::new()));
         let buffer = captured.clone();
+        let injected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = injected.clone();
         let forward = tokio::spawn(async move {
+            let mut seq = 0;
             let mut buf = [0u8; 65536];
             let mut origin = None;
             loop {
@@ -79,6 +100,25 @@ async fn wire() -> Result<()> {
                     dst
                 };
                 buffer.lock().unwrap().extend_from_slice(&buf[..n]);
+                seq += 1;
+                if matches!(seq, 8 | 12 | 16) {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    match seq {
+                        8 => continue, // drop one datagram
+                        12 => {
+                            socket.send_to(&buf[..n], target).await.unwrap();
+                        } // duplicate
+                        _ => {
+                            let late = socket.clone();
+                            let data = buf[..n].to_vec();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(60)).await;
+                                let _ = late.send_to(&data, target).await;
+                            });
+                            continue;
+                        }
+                    }
+                }
                 socket.send_to(&buf[..n], target).await.unwrap();
             }
         });
@@ -100,6 +140,7 @@ async fn wire() -> Result<()> {
         out.write_all(b"ok").await?;
         out.finish()?;
         ensure!(r.read_to_end(2).await? == b"ok");
+        assert_eq!(injected.load(std::sync::atomic::Ordering::Relaxed), 3);
         forward.abort();
         {
             let wire = captured.lock().unwrap();
@@ -215,5 +256,48 @@ fn network_reporting() {
         "Relay отказал в доступе"
     );
     assert!(!crate::friendly("IO ERROR C:\\test\\secret").contains("secret"));
-    assert!(!crate::diagnostic("Ошибка сети").contains("PT-"));
+}
+
+#[test]
+fn signed_route_integrity() -> Result<()> {
+    let sk = iroh::SecretKey::from_bytes(&random());
+    let mut routes = Routes {
+        until: chrono::Utc::now().timestamp() + 60,
+        udp: vec!["192.168.1.25:54321".parse()?],
+        tcp: vec![],
+    };
+    let ticket = invitation(&sk, routes.clone())?;
+    assert_eq!(decode_target(&ticket)?, (sk.public(), Some(routes.clone())));
+    let mut fake = ticket.clone().into_bytes();
+    let index = fake.len() - 10;
+    fake[index] = if fake[index] == b'A' { b'B' } else { b'A' };
+    assert!(decode_target(std::str::from_utf8(&fake)?).is_err());
+    routes.until -= 120;
+    assert!(decode_target(&invitation(&sk, routes)?).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a signed release directory in PT_SIGNED_TEST_DIR"]
+fn signed_packages() -> Result<()> {
+    let source = std::path::PathBuf::from(
+        std::env::var_os("PT_SIGNED_TEST_DIR").context("PT_SIGNED_TEST_DIR")?,
+    );
+    let dir = std::env::temp_dir().join(uid());
+    std::fs::create_dir(&dir)?;
+    for name in ["PeerTalk.exe", "PeerTalk-Setup.exe", "PeerTalk-Source.zip"] {
+        let binary = source.join(name);
+        crate::verify_package(&binary)?;
+        let altered = dir.join(name);
+        std::fs::write(&altered, b"tampered")?;
+        assert!(crate::verify_package(&altered).is_err());
+        let sig = format!("{name}.sig");
+        std::fs::copy(source.join(&sig), dir.join(&sig))?;
+        assert!(crate::verify_package(&altered).is_err());
+        std::fs::copy(&binary, &altered)?;
+        std::fs::write(dir.join(sig), "invalid")?;
+        assert!(crate::verify_package(&altered).is_err());
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }

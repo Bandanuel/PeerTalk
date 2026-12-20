@@ -48,7 +48,12 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
     ensure!(parse(&id)? == me);
     ensure!(parse(&(id.clone() + "A")).is_err());
     let mut p = db.profile.clone();
-    p.lan_only = mode == "direct" || mode == "lan";
+    p.lan_only = matches!(mode.as_str(), "direct" | "lan" | "tcp" | "both" | "invite");
+    p.direct_only = mode == "strict";
+    if mode == "bad-relay" {
+        p.relay = "https://127.0.0.1:1/".into();
+        p.dht = false;
+    }
     p.lan = mode == "lan";
     p.name = role.clone();
     db.configure(p)?;
@@ -78,13 +83,31 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
         _ => (),
     });
     let ep = start_with(core.clone(), mode == "relay").await?;
-    if mode == "relay" || mode == "public" {
+    if mode == "relay" {
         timeout(Duration::from_secs(70), ep.online())
             .await
             .context("Relay offline")?
     }
     let addr = ep.addr();
-    let extra = if mode == "direct" {
+    let extra = if matches!(
+        mode.as_str(),
+        "tcp" | "both" | "invite" | "strict" | "bad-relay"
+    ) {
+        if mode == "tcp" {
+            let route = Routes {
+                until: chrono::Utc::now().timestamp() + 3600,
+                udp: vec![],
+                tcp: addr
+                    .ip_addrs()
+                    .filter(|ip| ip.is_ipv4())
+                    .map(|ip| std::net::SocketAddr::new(ip.ip(), core.mode.tcp_port))
+                    .collect(),
+            };
+            invitation(&core.db().keys.secret, route)?
+        } else {
+            core.invite()?
+        }
+    } else if mode == "direct" {
         addr.ip_addrs()
             .find(|ip| ip.is_ipv4())
             .context("No IPv4")?
@@ -115,7 +138,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             .unwrap()
             .insert(peer.into(), addr.clone());
         if a {
-            let conn = timeout(Duration::from_secs(35), ep.connect(addr, b"peertalk/1"))
+            let conn = timeout(Duration::from_secs(35), ep.connect(addr, b"peertalk/2"))
                 .await
                 .context("initial test connection timed out")??;
             let (mut s, _) = conn.open_bi().await?;
@@ -126,8 +149,12 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             println!("OK oversized network frame rejected");
         }
     }
-    if a {
-        core.db().add(peer)?;
+    if a || mode == "both" {
+        core.db().add(if route.starts_with("PTI2.") {
+            route
+        } else {
+            peer
+        })?;
         core.wake(peer)
     } else {
         until(
@@ -135,21 +162,28 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             "contact request",
         )
         .await?;
-        core.update(peer, Status::Friend)?
+        if route.starts_with("PTI2.") {
+            core.db().add(route)?;
+            core.wake(peer);
+        } else {
+            core.update(peer, Status::Friend)?;
+        }
     }
-    until(|| core.online(peer).is_some(), "authenticated session").await?;
-    let path = core
-        .online(peer)
-        .unwrap()
-        .conn
-        .paths()
-        .iter()
-        .any(|p| p.is_ip());
-    println!("IP path {path}");
-    if mode == "direct" {
-        ensure!(path)
-    } else if mode == "relay" {
-        ensure!(!path)
+    until(|| core.connected(peer), "authenticated session").await?;
+    ensure!(core.db().status(peer) == Some(Status::Friend));
+    ensure!(core.db().contacts.len() == 1);
+    println!("route {}", core.route(peer));
+    if mode == "tcp" {
+        ensure!(core.route(peer).contains("TCP"));
+    }
+    if matches!(
+        mode.as_str(),
+        "direct" | "both" | "strict" | "lan" | "invite"
+    ) {
+        ensure!(core.route(peer).contains("Прямое"));
+    }
+    if mode == "relay" {
+        ensure!(core.route(peer).contains("relay"));
     }
     if a {
         let mut b = Body::new(MARK.into());
@@ -188,7 +222,20 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             "deleted & file acknowledged",
         )
         .await?;
-        until(|| core.online(peer).is_none(), "disconnect").await?;
+        until(
+            || {
+                core.db()
+                    .history(peer, 1, "")
+                    .unwrap()
+                    .last()
+                    .is_some_and(|x| x.body.text == "reverse")
+            },
+            "reverse reply",
+        )
+        .await?;
+        core.db().read(peer)?;
+        core.wake(peer);
+        until(|| !core.connected(peer), "disconnect").await?;
         core.db()
             .record(peer, &Body::new("offline message".into()), true, "")?;
         core.wake(peer);
@@ -252,6 +299,21 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             "OK encrypted DB, replay, tombstone, exact streamed attachment and encrypted storage"
         );
         write(&dir, "received", "")?;
+        let reply = Body::new("reverse".into());
+        core.db().record(peer, &reply, true, "")?;
+        core.wake(peer);
+        until(
+            || {
+                core.db()
+                    .get(peer, &reply.uid, true)
+                    .unwrap()
+                    .unwrap()
+                    .state
+                    == 2
+            },
+            "reverse read receipt",
+        )
+        .await?;
         sleep(Duration::from_millis(450)).await;
         ep.close().await;
         return Ok(());
@@ -264,7 +326,7 @@ async fn restart(dir: PathBuf, mode: String) -> Result<()> {
     let db = Db::load(&dir.join("b"))?;
     ensure!(fs::read_to_string(dir.join("b.addr"))?.starts_with(&display(db.id())));
     let peer = db.contacts.keys().next().unwrap().clone();
-    ensure!(db.history(&peer, 5, "")?.len() == 2);
+    ensure!(db.history(&peer, 5, "")?.len() == 3);
     let c = Core::new(db, |_| {});
     let line = fs::read_to_string(dir.join("a.addr"))?;
     let route = line.split_once(' ').unwrap().1;
@@ -300,10 +362,9 @@ async fn restart(dir: PathBuf, mode: String) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
-    let dir = PathBuf::from(
-        args.next()
-            .context("pair <new test directory> direct|lan|relay|public")?,
-    );
+    let dir = PathBuf::from(args.next().context(
+        "pair <new test directory> direct|lan|relay|public|tcp|both|invite|strict|bad-relay",
+    )?);
     let mode = args.next().unwrap_or("direct".into());
     if let Some(role) = args.next() {
         return if role == "restart" {

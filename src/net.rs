@@ -3,7 +3,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use iroh::{
     Endpoint, EndpointAddr, RelayMode, Watcher,
     address_lookup::{PkarrPublisher, PkarrResolver},
-    endpoint::{Connection, RecvStream, SendStream, presets},
+    endpoint::{Connection, presets},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,16 +17,19 @@ use tokio::{
     sync::{Notify, Semaphore},
     time::{sleep, timeout},
 };
-const ALPN: &[u8] = b"peertalk/1";
-const HEADER: usize = 48000;
+#[path = "routes.rs"]
+mod routes;
+#[path = "sync.rs"]
+mod sync;
+#[path = "tcp.rs"]
+mod tcp;
+use routes::*;
+const ALPN: &[u8] = b"peertalk/2";
+const LEGACY: &[u8] = b"peertalk/1";
+const HEADER: usize = 65536;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Packet {
-    Hello {
-        name: String,
-        avatar: String,
-        accepted: bool,
-    },
     Item(Body),
     Read(String, u32),
     Ping,
@@ -35,9 +38,6 @@ enum Packet {
 enum Reply {
     Ok,
     Ready,
-    Profile(String, String, bool),
-    Wait,
-    Declined,
 }
 #[derive(Clone)]
 pub struct Link {
@@ -58,7 +58,9 @@ pub struct Core {
     pub links: Mutex<HashMap<String, Link>>,
     dial: Notify,
     retry: Notify,
-    pub delivered: Mutex<HashSet<String>>,
+    pub routing: Routing,
+    pub mode: Profile,
+    tcp: Mutex<HashMap<String, tcp::Live>>,
     transfers: Mutex<HashMap<String, (String, u64, Arc<Notify>)>>,
     diag: PathBuf,
     logs: Mutex<()>,
@@ -72,10 +74,13 @@ pub type Shared = Arc<Core>;
 impl Core {
     pub fn new(db: Db, emit: impl Fn(Event) + Send + Sync + 'static) -> Shared {
         Arc::new(Self {
+            mode: db.profile.clone(),
+            routing: Routing::default(),
+            tcp: Default::default(),
             diag: db.dir.join("diagnostics.log"),
             logs: Default::default(),
             retry: Notify::new(),
-            delivered: Default::default(),
+
             transfers: Default::default(),
             db: Mutex::new(db),
             emit: Box::new(emit),
@@ -101,6 +106,7 @@ impl Core {
         tokio::select! {_=sleep(Duration::from_secs(20))=>(),_=self.retry.notified()=>()}
     }
     pub fn retry(&self) {
+        self.routing.reset();
         self.retry.notify_one();
         self.dial.notify_one();
     }
@@ -145,13 +151,20 @@ impl Core {
         (self.emit)(Event::Network(s.into()))
     }
     pub fn wake(&self, id: &str) {
+        if let Some(t) = self.tcp.lock().unwrap().get(id) {
+            t.wake.notify_one();
+        }
         if let Some(l) = self.links.lock().unwrap().get(id) {
             l.notify.notify_one()
         } else {
+            self.routing.expedite(id);
             self.dial.notify_one()
         }
     }
     pub fn drop_peer(&self, id: &str) {
+        if let Some(t) = self.tcp.lock().unwrap().remove(id) {
+            t.stop.notify_one();
+        }
         if let Some(l) = self.links.lock().unwrap().remove(id) {
             l.conn.close(0u32.into(), b"closed")
         }
@@ -166,8 +179,27 @@ impl Core {
             .cloned()
     }
     pub fn update(&self, id: &str, status: Status) -> Result<()> {
-        self.db().change(id, status)?;
-        self.delivered.lock().unwrap().remove(id);
+        let status = if status == Status::Friend {
+            Status::Accepting
+        } else {
+            status
+        };
+        {
+            let mut db = self.db();
+            if matches!(status, Status::Accepting | Status::Declined) {
+                ensure!(
+                    db.status(id) == Some(Status::Incoming),
+                    "Запрос уже изменился."
+                );
+            }
+            if status == Status::Cancelled {
+                ensure!(
+                    db.status(id).is_some_and(Status::pending),
+                    "Контакт уже изменился."
+                );
+            }
+            db.change(id, status)?;
+        }
         self.drop_peer(id);
         self.wake(id);
         self.changed();
@@ -206,11 +238,14 @@ pub fn builder(db: &Db) -> Result<iroh::endpoint::Builder> {
                 .address_lookup(PkarrResolver::builder(p.discovery.parse()?));
         }
     }
+    if p.direct_only || p.lan_only {
+        b = b.relay_mode(RelayMode::Disabled).clear_relay_transports();
+    }
     if p.lan {
         b = b.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
     }
     Ok(b.secret_key(db.keys.secret.clone())
-        .alpns(vec![ALPN.to_vec()]))
+        .alpns(vec![ALPN.to_vec(), LEGACY.to_vec()]))
 }
 pub fn relay_status(
     connected: bool,
@@ -241,17 +276,42 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
         let db = core.db();
         (builder(&db)?, db.profile.lan_only)
     };
+    ensure!(
+        !force_relay || (!core.mode.direct_only && !local),
+        "Включён прямой режим"
+    );
     let b = if force_relay {
         b.clear_ip_transports()
     } else {
         b
     };
-    let ep = b
-        .bind()
-        .await
-        .map_err(|_| anyhow!("Не удалось открыть сетевой порт"))?;
+    // Reuse a stable port for cached routes, fall back if the port is busy.
+    let ep = if force_relay {
+        b.bind().await
+    } else {
+        let port = core.mode.tcp_port;
+        let fixed = b
+            .clear_ip_transports()
+            .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?
+            .bind_addr_with_opts(
+                (std::net::Ipv6Addr::UNSPECIFIED, port),
+                iroh::endpoint::BindOpts::default().set_is_required(false),
+            )?;
+        match fixed.bind().await {
+            Ok(ep) => Ok(ep),
+            Err(_) => {
+                core.log("DYNAMIC_PORT_FALLBACK");
+                let fallback = builder(&core.db())?;
+                fallback.bind().await
+            }
+        }
+    }
+    .map_err(|_| anyhow!("Не удалось открыть сетевой порт"))?;
+    routes::watch(&core, &ep, force_relay).await;
     if local {
         core.state("Локальная сеть")
+    } else if core.mode.direct_only {
+        core.state("Только прямое соединение")
     } else {
         core.state("Поиск ретранслятора…");
         let e = ep.clone();
@@ -262,13 +322,19 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
             let mut since = Instant::now();
             let mut connected = false;
             let mut probe = Instant::now();
+            let mut last_reset = None::<Instant>;
             loop {
                 let now = states.iter().any(|s| s.is_connected());
                 if connected && !now {
                     since = Instant::now();
                     probe = since;
                 }
-                if now && !connected {
+                if now
+                    && !connected
+                    && last_reset.is_none_or(|v| v.elapsed() >= Duration::from_secs(15))
+                {
+                    last_reset = Some(Instant::now());
+                    c.routing.reset();
                     c.dial.notify_one();
                 }
                 connected = now;
@@ -311,79 +377,21 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
             });
         }
     });
-    let e = ep.clone();
-    tokio::spawn(async move {
-        let limit = Arc::new(Semaphore::new(8));
-        loop {
-            let ids: Vec<_> = {
-                let db = core.db();
-                db.contacts
-                    .iter()
-                    .filter(|(_, v)| matches!(v.status, Status::Friend | Status::Pending))
-                    .map(|(k, _)| k.clone())
-                    .collect()
-            };
-            for id in ids {
-                if core.online(&id).is_some() || !core.connecting.lock().unwrap().insert(id.clone())
-                {
-                    continue;
-                }
-                let Ok(pk) = parse(&id) else { continue };
-                let addr = core
-                    .routes
-                    .lock()
-                    .unwrap()
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_else(|| EndpointAddr::new(pk));
-                let e = e.clone();
-                let c = core.clone();
-                let l = limit.clone();
-                tokio::spawn(async move {
-                    let permit = l.acquire().await;
-                    if !matches!(c.db().status(&id), Some(Status::Friend | Status::Pending))
-                        || c.online(&id).is_some()
-                    {
-                        c.connecting.lock().unwrap().remove(&id);
-                        return;
-                    }
-                    let result = timeout(
-                        Duration::from_secs(if local { 14 } else { 35 }),
-                        e.connect(addr, ALPN),
-                    )
-                    .await;
-                    drop(permit);
-                    c.connecting.lock().unwrap().remove(&id);
-                    if result.is_err() {
-                        c.log("DIAL_TIMEOUT");
-                    } else if matches!(&result, Ok(Err(_))) {
-                        c.log("DIAL_FAILED");
-                    }
-                    if let Ok(Ok(conn)) = result {
-                        if conn.remote_id() == pk {
-                            let _ = session(c, conn, true).await;
-                        } else {
-                            c.notice("Ключ собеседника не совпал");
-                        }
-                    }
-                });
-            }
-            tokio::select! {_=sleep(Duration::from_secs(20)),if !core.db().contacts.is_empty()=>(),_=core.dial.notified()=>(),_=core.retry.notified()=>{e.network_change().await;},_=e.closed()=>break}
-        }
-    });
+    tokio::spawn(routes::scheduler(core, ep.clone()));
     Ok(ep)
 }
-async fn send<T: Serialize>(s: &mut SendStream, obj: &T) -> Result<()> {
+async fn send<T: Serialize>(s: &mut (impl tokio::io::AsyncWrite + Unpin), obj: &T) -> Result<()> {
     let bytes = serde_json::to_vec(obj)?;
     ensure!(bytes.len() <= HEADER, "Слишком длинный пакет");
     s.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
     s.write_all(&bytes).await?;
+    s.flush().await?;
     Ok(())
 }
-async fn recv<T: serde::de::DeserializeOwned>(r: &mut RecvStream) -> Result<T> {
-    let mut size = [0; 4];
-    r.read_exact(&mut size).await?;
-    let n = u32::from_be_bytes(size) as usize;
+async fn recv<T: serde::de::DeserializeOwned>(
+    r: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<T> {
+    let n = r.read_u32().await? as usize;
     ensure!((1..=HEADER).contains(&n), "Размер пакета");
     let mut buf = vec![0; n];
     r.read_exact(&mut buf).await?;
@@ -399,137 +407,48 @@ fn check_profile(name: &str, avatar: &str) -> Result<()> {
     );
     Ok(())
 }
-fn register(c: &Core, id: &str, name: String, avatar: String, accepted: bool) -> Result<bool> {
-    check_profile(&name, &avatar)?;
-    let mut db = c.db();
-    let old = db.contacts.get(id);
-    ensure!(
-        old.as_ref()
-            .is_none_or(|x| !matches!(x.status, Status::Blocked | Status::Declined)),
-        "Заблокирован"
-    );
-    if old.is_none() {
-        ensure!(
-            db.contacts
-                .values()
-                .filter(|x| x.status == Status::Incoming)
-                .count()
-                < 20,
-            "Слишком много запросов"
-        )
-    }
-    let new = old.is_none_or(|o| o.status == Status::Rejected);
-    let status = match old.map(|x| x.status) {
-        Some(Status::Friend) => Status::Friend,
-        Some(Status::Pending) if accepted => Status::Friend,
-        None | Some(Status::Rejected) => Status::Incoming,
-        Some(s) => s,
-    };
-    let verified = old.is_some_and(|o| o.verified);
-    let duplicate_name = old.is_none() && db.contacts.values().any(|x| x.name == name);
-    db.set(
-        id,
-        Contact {
-            name,
-            avatar,
-            status,
-            verified,
-        },
-    )?;
-    drop(db);
-    if duplicate_name {
-        c.notice("Знакомое имя с другим ключом. Сверьте отпечатки.")
-    }
-    if new {
-        (c.emit)(Event::Alert("Новый запрос в контакты"))
-    }
-    c.changed();
-    Ok(status == Status::Friend)
-}
-async fn handshake(c: &Core, conn: &Connection, id: &str, outbound: bool) -> Result<bool> {
-    let (p, status) = {
-        let db = c.db();
-        (db.profile.clone(), db.status(id))
-    };
-    ensure!(status != Some(Status::Blocked), "Заблокирован");
-    if outbound {
-        ensure!(
-            matches!(status, Some(Status::Pending | Status::Friend)),
-            "Нет запроса"
-        );
-        let (mut s, mut r) = conn.open_bi().await?;
-        send(
-            &mut s,
-            &Packet::Hello {
-                name: p.name,
-                avatar: p.avatar,
-                accepted: status == Some(Status::Friend),
-            },
-        )
-        .await?;
-        s.finish()?;
-        match recv(&mut r).await? {
-            Reply::Profile(name, avatar, accepted) => {
-                return register(c, id, name, avatar, accepted);
-            }
-            Reply::Wait => {
-                if c.delivered.lock().unwrap().insert(id.to_owned()) {
-                    c.changed();
-                }
-            }
-            Reply::Declined => {
-                let mut db = c.db();
-                if db.status(id) == Some(Status::Pending) {
-                    db.change(id, Status::Rejected)?;
-                    drop(db);
-                    c.changed();
-                }
-            }
-            _ => {}
-        }
-    } else {
-        let (mut s, mut r) = conn.accept_bi().await?;
-        if let Packet::Hello {
-            name,
-            avatar,
-            accepted,
-        } = recv(&mut r).await?
-        {
-            if c.db().status(id) == Some(Status::Declined) {
-                send(&mut s, &Reply::Declined).await?;
-                s.finish()?;
-                let _ = s.stopped().await;
-                return Ok(false);
-            }
-            let ok = register(
-                c,
-                id,
-                name,
-                avatar,
-                accepted || status == Some(Status::Pending),
-            )?;
-            if ok {
-                send(&mut s, &Reply::Profile(p.name, p.avatar, true)).await?
-            } else {
-                send(&mut s, &Reply::Wait).await?
-            }
-            s.finish()?;
-            if !ok {
-                let _ = s.stopped().await;
-            }
-            return Ok(ok);
-        }
-    }
-    Ok(false)
-}
 async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
     let id = display(conn.remote_id());
-    let wait = Duration::from_secs(12);
-    if !matches!(
-        timeout(wait, handshake(&c, &conn, &id, outbound)).await,
-        Ok(Ok(true))
-    ) {
+    if conn.alpn() != ALPN {
+        c.routing.incompatible(&id);
+        if c.db().contacts.contains_key(&id) {
+            c.changed();
+        }
+        conn.close(2u32.into(), b"PeerTalk 0.2 required");
+        return Ok(());
+    }
+    if c.db().status(&id) == Some(Status::Blocked) {
+        conn.close(0u32.into(), b"closed");
+        return Ok(());
+    }
+    let exchange = async {
+        let (mut s, mut r) = if outbound {
+            conn.open_bi().await?
+        } else {
+            conn.accept_bi().await?
+        };
+        let ok = sync::handshake(&c, &id, outbound, &mut s, &mut r).await?;
+        s.finish()?;
+        if !outbound && !ok {
+            let _ = s.stopped().await;
+        }
+        Ok::<_, anyhow::Error>(ok)
+    };
+    let ok = match timeout(Duration::from_secs(15), exchange).await {
+        Ok(Ok(ok)) => ok,
+        _ => {
+            conn.close(0u32.into(), b"handshake");
+            anyhow::bail!("Нет подтверждения")
+        }
+    };
+    c.remember(&id, &conn);
+    c.routing.success(&id);
+    if !ok {
         conn.close(0u32.into(), b"bye");
+        c.changed();
+        return Ok(());
+    }
+    if c.db().status(&id) != Some(Status::Friend) {
         return Ok(());
     }
     let prefer = c.db().id() < conn.remote_id();
@@ -553,6 +472,9 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
             },
         );
     }
+    if let Some(l) = c.tcp.lock().unwrap().remove(&id) {
+        l.stop.notify_one();
+    }
     c.changed();
     tokio::select! {
      _=outbox(&c,&id,&conn,notify)=>(),
@@ -561,6 +483,7 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
      _=datagrams(&c,&id,&conn)=>(),
      _=conn.closed()=>()
     }
+    c.remember(&id, &conn);
     conn.close(0u32.into(), b"done");
     let removed = {
         let mut links = c.links.lock().unwrap();
@@ -576,6 +499,8 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
     };
     if removed {
         c.sound.disconnected(&id);
+        c.routing.lost(&id);
+        c.dial.notify_one();
         c.changed()
     }
     Ok(())
@@ -602,53 +527,76 @@ async fn datagrams(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
         }
     }
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    version: u16,
+    from: String,
+    to: String,
+    stamp: i64,
+    data: Packet,
+}
+async fn transmit(
+    c: &Shared,
+    id: &str,
+    e: Option<Entry>,
+    s: &mut (impl tokio::io::AsyncWrite + Unpin),
+    r: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<()> {
+    let data = match &e {
+        Some(e) if e.own => Packet::Item(e.body.clone()),
+        Some(e) => Packet::Read(e.body.uid.clone(), e.body.rev),
+        None => Packet::Ping,
+    };
+    let env = Envelope {
+        version: 2,
+        from: display(c.db().id()),
+        to: id.to_owned(),
+        stamp: e.as_ref().map(|e| e.stamp).unwrap_or_default(),
+        data,
+    };
+    send(s, &env).await?;
+    let mut reply = recv::<Reply>(r).await?;
+    if let Some(e) = &e {
+        if matches!(reply, Reply::Ready) && e.own && !e.body.file.is_empty() {
+            transfer(c, id, e, s).await?;
+            s.flush().await?;
+            reply = recv(r).await?;
+        }
+    }
+    ensure!(matches!(reply, Reply::Ok), "Нет подтверждения");
+    if let Some(e) = e {
+        c.db().ack(
+            id,
+            &e.body.uid,
+            e.body.rev,
+            e.own,
+            if e.own { 1 } else { 2 },
+        )?;
+        c.changed()
+    }
+    Ok(())
+}
 async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) -> Result<()> {
+    let mut refresh = Instant::now();
     loop {
+        if refresh.elapsed() >= Duration::from_secs(15) {
+            c.remember(id, conn);
+            refresh = Instant::now();
+        }
         let e = c.db().next(id)?;
         if e.is_none() {
-            tokio::select! {_=notify.notified()=>continue,_=sleep(Duration::from_secs(9))=>()}
+            tokio::select! {_=notify.notified()=>continue,_=sleep(Duration::from_secs(14))=>()}
         }
-        let duration = if e.as_ref().is_some_and(|e| e.body.size > 0) {
+        let dur = if e.as_ref().is_some_and(|x| x.body.size > 0) {
             300
         } else {
-            14
+            15
         };
-        timeout(Duration::from_secs(duration), async {
+        timeout(Duration::from_secs(dur), async {
             let (mut s, mut r) = conn.open_bi().await?;
-            let packet = match &e {
-                Some(e) if e.own => Packet::Item(e.body.clone()),
-                Some(e) => Packet::Read(e.body.uid.clone(), e.body.rev),
-                None => Packet::Ping,
-            };
-            send(&mut s, &packet).await?;
-            if let Some(e) = &e {
-                if e.own && !e.body.file.is_empty() {
-                    match recv(&mut r).await? {
-                        Reply::Ready => transfer(c, id, e, &mut s).await?,
-                        Reply::Ok => {
-                            c.db().ack(id, &e.body.uid, e.body.rev, true, 1)?;
-                            c.changed();
-                            return Ok(());
-                        }
-                        _ => return Err(anyhow!("Файл не принят")),
-                    }
-                }
-            }
+            transmit(c, id, e, &mut s, &mut r).await?;
             s.finish()?;
-            ensure!(
-                matches!(recv::<Reply>(&mut r).await?, Reply::Ok),
-                "Нет подтверждения"
-            );
-            if let Some(e) = e {
-                c.db().ack(
-                    id,
-                    &e.body.uid,
-                    e.body.rev,
-                    e.own,
-                    if e.own { 1 } else { 2 },
-                )?;
-                c.changed()
-            }
             Ok::<_, anyhow::Error>(())
         })
         .await??;
@@ -668,7 +616,12 @@ impl Drop for Progress<'_> {
         }
     }
 }
-async fn transfer(c: &Core, id: &str, e: &Entry, s: &mut SendStream) -> Result<()> {
+async fn transfer(
+    c: &Core,
+    id: &str,
+    e: &Entry,
+    s: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<()> {
     let stop = Arc::new(Notify::new());
     let _progress = Progress(c, id, stop.clone());
     c.transfers
@@ -684,10 +637,15 @@ async fn transfer(c: &Core, id: &str, e: &Entry, s: &mut SendStream) -> Result<(
     );
     tokio::select! {
         result=send_file(c,id,e,s)=>result,
-        _=stop.notified()=>{let _=s.reset(1u32.into());Err(anyhow!("Отменено"))}
+        _=stop.notified()=>{Err(anyhow!("Отменено"))}
     }
 }
-async fn send_file(c: &Core, id: &str, e: &Entry, s: &mut SendStream) -> Result<()> {
+async fn send_file(
+    c: &Core,
+    id: &str,
+    e: &Entry,
+    s: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<()> {
     ensure!(valid_uid(&e.token), "Нет вложения");
     let (path, key) = {
         let db = c.db();
@@ -726,8 +684,9 @@ async fn receive(
     c: &Shared,
     id: &str,
     b: Body,
-    s: &mut SendStream,
-    r: &mut RecvStream,
+    stamp: i64,
+    s: &mut (impl tokio::io::AsyncWrite + Unpin),
+    r: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> Result<()> {
     b.check()?;
     let mut token = String::new();
@@ -756,7 +715,7 @@ async fn receive(
         }
         f.sync_all().await?;
     }
-    let stored = c.db().record(id, &b, false, &token)?;
+    let stored = c.db().record_at(id, &b, false, &token, stamp)?;
     if stored {
         tmp.0 = None;
         (c.emit)(Event::Alert("Новое сообщение"));
@@ -778,20 +737,37 @@ async fn inbox(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
             count < 150 && c.db().status(id) == Some(Status::Friend),
             "Лимит запросов"
         );
-        match timeout(Duration::from_secs(12), recv(&mut r)).await?? {
-            Packet::Item(b) => {
-                timeout(Duration::from_secs(300), receive(c, id, b, &mut s, &mut r)).await??
-            }
-            Packet::Read(uid, rev) => {
-                ensure!(valid_uid(&uid), "Неверный ID");
-                if c.db().ack(id, &uid, rev, true, 2)? {
-                    c.changed()
-                }
-            }
-            Packet::Ping => (),
-            _ => return Err(anyhow!("Неожиданный пакет")),
-        }
-        send(&mut s, &Reply::Ok).await?;
+        process(c, id, &mut s, &mut r).await?;
         s.finish()?;
     }
+}
+async fn process(
+    c: &Shared,
+    id: &str,
+    s: &mut (impl tokio::io::AsyncWrite + Unpin),
+    r: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<bool> {
+    let env: Envelope = timeout(Duration::from_secs(20), recv(r)).await??;
+    ensure!(
+        env.version == 2
+            && env.from == id
+            && env.to == display(c.db().id())
+            && c.db().status(id) == Some(Status::Friend),
+        "Неверный получатель"
+    );
+    let busy = !matches!(env.data, Packet::Ping);
+    match env.data {
+        Packet::Item(b) => {
+            timeout(Duration::from_secs(300), receive(c, id, b, env.stamp, s, r)).await??
+        }
+        Packet::Read(uid, rev) => {
+            ensure!(valid_uid(&uid), "Неверный ID");
+            if c.db().ack(id, &uid, rev, true, 2)? {
+                c.changed();
+            }
+        }
+        Packet::Ping => (),
+    }
+    send(s, &Reply::Ok).await?;
+    Ok(busy)
 }

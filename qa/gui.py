@@ -6,10 +6,12 @@ ROOT=Path(tempfile.mkdtemp(prefix="PeerTalk-QA-"))
 print("Test results", ROOT)
 
 class UI:
- def __init__(self,exe,label,scale=1):
-  self.dir=Path(tempfile.mkdtemp(prefix=label+'-',dir=ROOT))
+ def __init__(self,exe,label,scale=1,reopen=None):
+  self.dir=reopen or Path(tempfile.mkdtemp(prefix=label+'-',dir=ROOT))
   (ROOT/(label+'.dir')).write_text(str(self.dir),encoding='utf8')
   env=os.environ.copy();env["PT_AUDIT_DIR"]=str(self.dir);env['SLINT_SCALE_FACTOR']=str(scale)
+  env.pop('PT_AUDIT_REOPEN',None)
+  if reopen is not None:env['PT_AUDIT_REOPEN']='1'
   info=sp.STARTUPINFO();info.dwFlags|=sp.STARTF_USESHOWWINDOW;info.wShowWindow=0
   self.proc=sp.Popen([str(ROOT/exe)],cwd=ROOT,env=env,startupinfo=info,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
   self('state')
@@ -71,11 +73,11 @@ def keyboard():
   v=a.snap("normalized");assert v['valid'] and v['same'] and len(v['preview'])==66
   click(444,455);assert "собственный" in state()["problem"]
   key('esc');click(394,24);panel('settings')
-  click(350,213);assert not state()["beep"]
-  click(420,421);paste("http://test.invalid");click(453,547);assert "HTTPS" in state()["problem"]
-  key("esc");click(394,24);panel("settings");click(350,213);click(453,547);panel("")
+  click(350,179);assert not state()["beep"]
+  click(420,452);paste("http://test.invalid");click(453,582);assert "HTTPS" in state()["problem"]
+  key("esc");click(394,24);panel("settings");click(350,179);click(453,582);panel("")
   click(394,24);assert not state()["beep"]
-  click(403,457);paste("https://example.org/"+"f"*180);assert len(state()["discovery"])>180
+  click(403,490);paste("https://example.org/"+"f"*180);assert len(state()["discovery"])>180
   key("esc");click(960,668);panel("diagnostic")
   a("act","copy-diag");text=a("clip")["text"]
   assert "PeerTalk" in text and 'PT-' not in text and 'Земляника' not in text
@@ -163,7 +165,79 @@ def matrix():
    a('max',0);a('min',1);a("restore",delay=.3);assert a('state',delay=.15)['visible']
   finally:a.finish()
 
+
+def recovery(previous=None):
+ # Cut the requesting client after receipt, then persist local acceptance.
+ initial=previous or EXE
+ a=UI(initial,'accepting');b=UI(initial,'requester')
+ try:
+  ma=a('state')['mine'];mb=b('state')['mine']
+  a('act','copy');b('act','add');b('key','v','ctrl');b('act','request')
+  a.wait(lambda v:v['peers']==1);a('select')
+  b.wait(lambda v:v['status_text']=='Ожидаем ответа')
+  b.proc.kill();b.proc.wait(timeout=5)
+  a('act','accept');v=a('state',delay=.3)
+  if previous:
+   assert v['status']==2 and not v['online']
+   a('click',420,620);a('type','Очередь до обновления');a('key','enter')
+   assert a('state')['last'][2]==0
+  else:assert v['status']==6 and not v['online']
+  a.proc.kill();a.proc.wait(timeout=5)
+  a=UI(EXE,'restarted-a',reopen=a.dir);a('select')
+  b=UI(EXE,'restarted-b',reopen=b.dir);b('select')
+  for u,old in [(a,ma),(b,mb)]:
+   v=u.wait(lambda v:v['status']==2 and v['online'],timeout=55)
+   assert v['mine']==old and v['peers']==1
+  if previous:
+   b.wait(lambda v:v['messages']==1 and v['last'][0]=='Очередь до обновления')
+   a.wait(lambda v:v['last'][2]>0)
+  a('act','diagnostic')
+  for attempt in range(2):
+   a('act','check')
+   d=a.wait(lambda v:'Ответ на проверку получен' in v['diag'] or 'Ответ получен по TCP' in v['diag'],timeout=24)
+  assert 'PT-' not in d['diag'] and 'Очередь до обновления' not in d['diag']
+  a('key','esc')
+  a('act','key');a('act','remove');a('act','confirm');a.wait(lambda v:v['shown']==0)
+  print("PASS", "migration, original IDs and pending delivery" if previous else "interrupted accept, both processes restarted", "and probe, local removal")
+ finally:a.finish();b.finish()
+
+def incompatible(previous):
+ a=UI(previous,'legacy');b=UI(EXE,'current')
+ try:
+  a('act','copy');b('act','add');b('key','v','ctrl');b('act','request')
+  b('act','diagnostic')
+  v=b.wait(lambda v:'Нужна версия 0.2' in v['diag'],timeout=40)
+  assert not v['online'] and v['status']!=2
+  print("PASS 0.1.1 and 0.2.0 show incompatibility on upgraded client")
+ finally:a.finish();b.finish()
+
+def controls():
+ a=UI(EXE,'left');b=UI(EXE,'right')
+ try:
+  a('act','invite');assert a('clip')['text'].startswith('PTI2.')
+  b('act','add');b('key','v','ctrl');b("act","request")
+  a.wait(lambda v:v['peers']==1);a('select')
+  b.wait(lambda v:v['status_text']=='Ожидаем ответа');b('act','cancel-request')
+  a.wait(lambda v:v['status']==7)
+  b('act','request-again');a.wait(lambda v:v['status']==1)
+  a('act','decline');b.wait(lambda v:v['status']==5)
+  a("act","request-again");b.wait(lambda v:v['status']==1)
+  b('act','accept')
+  a.wait(lambda v:v['online']);b.wait(lambda v:v['online'])
+  a('act','key');a('act','block');a('act','confirm');a.wait(lambda v:v['status']==3)
+  a('act','block');a.wait(lambda v:v['online'])
+  print("PASS invitation, cancel, renew, decline, reciprocal request, block, unblock")
+ finally:a.finish();b.finish()
+
 if __name__=='__main__':
- keyboard()
- pair()
+ if "--recovery" in sys.argv:
+  recovery()
+  if os.getenv('PT_OLD_AUDIT_EXE'):
+   previous=Path(os.environ['PT_OLD_AUDIT_EXE']).resolve(strict=True)
+   recovery(previous)
+   incompatible(previous)
+  controls()
+ else:
+  keyboard()
+  pair()
  if "--matrix" in sys.argv:matrix()
