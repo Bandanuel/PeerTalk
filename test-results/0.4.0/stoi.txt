@@ -1,0 +1,12 @@
+female clean STOI 0.815 offset_ms 26.31 peak 0.495 clips 0
+female loss STOI 0.799 offset_ms 26.31 peak 0.507 clips 0
+female noise STOI 0.690 offset_ms 26.33 peak 0.509 clips 0
+female echo STOI 0.713 offset_ms 26.17 peak 0.527 clips 0
+male clean STOI 0.955 offset_ms 26.42 peak 0.96 clips 0
+male loss STOI 0.949 offset_ms 26.42 peak 0.96 clips 0
+male noise STOI 0.829 offset_ms 26.42 peak 0.96 clips 0
+male echo STOI 0.905 offset_ms 26.38 peak 0.96 clips 0
+music clean generated chords offset_ms 26.5 peak 0.501 clips 0
+music loss generated chords offset_ms 26.5 peak 0.496 clips 0
+music noise generated chords offset_ms 26.5 peak 0.505 clips 0
+music echo generated chords offset_ms 26.5 peak 0.498 clips 0

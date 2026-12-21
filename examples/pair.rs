@@ -4,6 +4,7 @@
 mod db;
 #[path = "../src/net.rs"]
 mod net;
+#[allow(unused_imports)]
 #[path = "../src/screen.rs"]
 mod screen;
 #[path = "../src/sound.rs"]

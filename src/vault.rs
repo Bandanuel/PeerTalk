@@ -1,4 +1,4 @@
-//! Local vault. A random data key and the Ed25519 seed are protected by user-scope DPAPI.
+//! Local vault. A random data key and the Ed25519 seed are protected by the native credential store.
 use anyhow::{Context, Result, bail, ensure};
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305,
@@ -7,7 +7,17 @@ use chacha20poly1305::{
 use data_encoding::BASE32_NOPAD;
 use iroh::{EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path, ptr};
+#[cfg(windows)]
+use std::ptr;
+use std::{fs, path::Path};
+#[cfg(target_os = "linux")]
+#[path = "platform/secret.rs"]
+mod secret;
+#[cfg(target_os = "android")]
+use crate::android::wrap;
+#[cfg(target_os = "linux")]
+use secret::wrap;
+#[cfg(windows)]
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -98,7 +108,8 @@ pub fn fingerprint(id: EndpointId) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-fn dpapi(src: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
+#[cfg(windows)]
+fn wrap(src: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
     let src = CRYPT_INTEGER_BLOB {
         cbData: src.len().try_into()?,
         pbData: src.as_ptr().cast_mut(),
@@ -154,7 +165,7 @@ impl Keys {
             );
             Self::create(dir, &random())?;
         }
-        let data = dpapi(&fs::read(path)?, false)?;
+        let data = wrap(&fs::read(path)?, false)?;
         ensure!(data.len() == 64, "Повреждён ключ профиля");
         Ok(Self {
             secret: SecretKey::from_bytes(data[..32].try_into()?),
@@ -165,7 +176,7 @@ impl Keys {
         let mut b = Zeroizing::new(seed.to_vec());
         b.extend_from_slice(&random::<32>());
         let tmp = dir.join("keys.new");
-        fs::write(&tmp, dpapi(&b, true)?.as_slice())?;
+        fs::write(&tmp, wrap(&b, true)?.as_slice())?;
         fs::rename(tmp, dir.join("keys.dpapi"))?;
         Ok(())
     }

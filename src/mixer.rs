@@ -1,5 +1,9 @@
 //! One capture, one encoder and one playback stream per conference.
 use super::*;
+#[path = "acoustic.rs"]
+mod acoustic;
+use crossbeam_queue::ArrayQueue;
+type Blocks = Arc<ArrayQueue<Frame>>;
 const N: usize = 960;
 type Frame = [f32; N];
 fn devices(input: bool) -> Vec<Device> {
@@ -34,9 +38,21 @@ pub(super) fn device(input: bool, name: &str) -> Result<Device> {
 }
 pub(super) struct Input {
     _s: Stream,
-    pub(super) rx: Receiver<Frame>,
+    rx: Blocks,
     bad: Arc<AtomicBool>,
     name: String,
+}
+impl Input {
+    pub(super) fn wait(&self, d: Duration) -> Result<Frame> {
+        let end = Instant::now() + d;
+        while !self.bad.load(Relaxed) && Instant::now() < end {
+            if let Some(b) = self.rx.pop() {
+                return Ok(b);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        bail!("Микрофон не отвечает")
+    }
 }
 pub(super) fn input(dev: Device, system: bool) -> Result<Input> {
     let name = dev.name()?;
@@ -53,23 +69,41 @@ pub(super) fn input(dev: Device, system: bool) -> Result<Input> {
         (8000..=384000).contains(&rate) && channels > 0,
         "Формат входа"
     );
-    let (tx, rx) = mpsc::sync_channel(5);
+    let rx = Arc::new(ArrayQueue::new(5));
+    let tx = rx.clone();
+    let mut converter = if rate == 48000 {
+        None
+    } else {
+        Some(acoustic::Resampler::new(rate)?)
+    };
     let mut chunk = [0.; N];
     let mut used = 0;
-    let mut phase = 0;
-    let mut prev = 0.;
-    let mut sample = move |x: f32| {
-        phase += 48000;
-        while phase >= rate {
-            phase -= rate;
-            chunk[used] = x + (prev - x) * phase as f32 / 48000.;
-            used += 1;
-            if used == N {
-                let _ = tx.try_send(chunk);
-                used = 0;
-            }
+    let mut batch = [0.; 128];
+    let mut converted = [0.; N];
+    let mut pos = 0;
+    let mut emit = move |x: f32| {
+        chunk[used] = x;
+        used += 1;
+        if used == N {
+            tx.force_push(chunk);
+            used = 0;
         }
-        prev = x;
+    };
+    let mut sample = move |x: f32| {
+        let x = if x.is_finite() { x } else { 0. };
+        if let Some(r) = converter.as_mut() {
+            batch[pos] = x;
+            pos += 1;
+            if pos == 128 {
+                pos = 0;
+                let n = r.process(&batch, &mut converted);
+                for &v in &converted[..n] {
+                    emit(v)
+                }
+            }
+        } else {
+            emit(x)
+        }
     };
     let bad = Arc::new(AtomicBool::new(false));
     let flag = bad.clone();
@@ -109,7 +143,10 @@ pub(super) fn input(dev: Device, system: bool) -> Result<Input> {
 }
 pub(super) struct Output {
     _s: Stream,
-    pub(super) pcm: Buffer,
+    pub(super) pcm: Blocks,
+    reference: Blocks,
+    muted: Arc<AtomicBool>,
+    underruns: Arc<AtomicUsize>,
     bad: Arc<AtomicBool>,
     name: String,
 }
@@ -121,7 +158,19 @@ pub(super) fn output(dev: Device) -> Result<Output> {
     let rate = cfg.sample_rate.0;
     let channels = cfg.channels as usize;
     ensure!(channels > 0 && rate > 0, "Формат выхода");
-    let pcm = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(N * 8)));
+    let pcm: Blocks = Arc::new(ArrayQueue::new(6));
+    let reference: Blocks = Arc::new(ArrayQueue::new(4));
+    let render = reference.clone();
+    let muted = Arc::new(AtomicBool::new(false));
+    let quiet = muted.clone();
+    let underruns = Arc::new(AtomicUsize::new(0));
+    let gaps = underruns.clone();
+    let mut block = [0.; N];
+    let mut pos = N;
+    let mut started = false;
+    let mut step = 48000u32;
+    let mut tap = [0.; N];
+    let mut at = 0;
     let data = pcm.clone();
     let mut phase = rate;
     let mut y = 0.;
@@ -135,18 +184,39 @@ pub(super) fn output(dev: Device) -> Result<Output> {
                 &cfg,
                 move |b: &mut [$t], _| {
                     use cpal::Sample;
-                    let Ok(mut q) = data.try_lock() else {
-                        b.fill(0.0f32.to_sample::<$t>());
-                        return;
-                    };
+                    let off = quiet.load(Relaxed);
                     for f in b.chunks_exact_mut(channels) {
                         while phase >= rate {
                             phase -= rate;
                             y = z;
-                            z = q.pop_front().unwrap_or(0.);
+                            if pos == N {
+                                let depth = data.len();
+                                step = drift_step(depth);
+                                if started || depth >= 2 {
+                                    if let Some(b) = data.pop() {
+                                        block = b;
+                                        started = true;
+                                    } else {
+                                        started = false;
+                                        gaps.fetch_add(1, Relaxed);
+                                        block.fill(0.);
+                                    }
+                                } else {
+                                    block.fill(0.)
+                                }
+                                pos = 0;
+                            }
+                            z = if off { 0. } else { block[pos] };
+                            pos += 1;
+                            tap[at] = z;
+                            at += 1;
+                            if at == N {
+                                render.force_push(tap);
+                                at = 0;
+                            }
                         }
                         let x: f32 = y + (z - y) * phase as f32 / rate as f32;
-                        phase += 48000;
+                        phase += step;
                         f.fill(x.clamp(-1., 1.).to_sample::<$t>());
                     }
                 },
@@ -165,9 +235,16 @@ pub(super) fn output(dev: Device) -> Result<Output> {
     Ok(Output {
         _s: s,
         pcm,
+        reference,
+        muted,
+        underruns,
         bad,
         name,
     })
+}
+// Adjust by at most 0.2% to track independent hardware clocks.
+fn drift_step(depth: usize) -> u32 {
+    (48000 + ((depth.min(6) as i32 - 2) * 32).clamp(-96, 96)) as u32
 }
 pub fn tone(opts: Options, ring: bool) {
     worker(move || {
@@ -178,20 +255,14 @@ pub fn tone(opts: Options, ring: bool) {
         }
         if let Ok(out) = device(false, &opts.output).and_then(output) {
             for k in 0..if ring { 16 } else { 6 } {
-                let mut q = out.pcm.lock().unwrap();
-                if q.len() < N * 5 {
-                    for i in 0..N {
-                        let x = (k * N + i) as f32;
-                        let hz = if k < 4 { 660. } else { 880. };
-                        q.push_back(
-                            (x * hz * std::f32::consts::TAU / 48000.).sin()
-                                * gain
-                                * 0.15
-                                * (1. - k as f32 / 16.),
-                        );
-                    }
-                }
-                drop(q);
+                out.pcm.force_push(std::array::from_fn(|i| {
+                    let x = (k * N + i) as f32;
+                    let hz = if k < 4 { 660. } else { 880. };
+                    (x * hz * std::f32::consts::TAU / 48000.).sin()
+                        * gain
+                        * 0.15
+                        * (1. - k as f32 / 16.)
+                }));
                 std::thread::sleep(Duration::from_millis(20))
             }
             std::thread::sleep(Duration::from_millis(75));
@@ -210,23 +281,29 @@ pub(super) struct Dsp {
     gain: f32,
     hang: u8,
     floor: f32,
+    agc_gain: f32,
 }
 impl Dsp {
     pub(super) fn process(&mut self, frame: &mut Frame, o: &Options, open: bool) -> usize {
+        let music = o.quality == 3;
+        if !music {
+            for x in frame.iter_mut() {
+                self.dc += 0.009 * (*x - self.dc);
+                *x -= self.dc;
+            }
+        }
         let level = rms(frame);
         self.floor = if self.floor == 0. {
             0.003
         } else {
-            (self.floor * 0.99 + level.min(self.floor * 1.4) * 0.01).clamp(0.0004, 0.02)
+            (self.floor * 0.96 + level.min(self.floor * 1.08) * 0.04).clamp(0.0004, 0.02)
         };
         // Four inexpensive crossover filters. Estimate the floor per band and
         // attenuate stationary noise, retaining a floor to avoid hard switching.
-        if o.suppress {
+        if !music && o.suppress && o.noise > 0 {
             let mut bands = [[0.; N]; 5];
             let mut power = [0.; 5];
             for (i, &x) in frame.iter().enumerate() {
-                self.dc += 0.011 * (x - self.dc);
-                let x = x - self.dc;
                 let mut lower = 0.;
                 for (j, a) in [0.032, 0.095, 0.24, 0.55].into_iter().enumerate() {
                     self.low[j] += a * (x - self.low[j]);
@@ -246,7 +323,12 @@ impl Dsp {
                     *floor = l.clamp(0.0001, 0.003);
                 }
                 *floor += if l < *floor { 0.18 } else { 0.006 } * (l - *floor);
-                let g = (1. - 1.2 * *floor / (l + 0.00001)).clamp(0.12, 1.);
+                let (strength, min) = if o.noise == 1 {
+                    (0.55, 0.54)
+                } else {
+                    (0.9, 0.36)
+                };
+                let g = (1. - strength * *floor / (l + 0.00001)).clamp(min, 1.);
                 let old = self.band_gain[j];
                 self.band_gain[j] = g;
                 for i in 0..N {
@@ -255,56 +337,95 @@ impl Dsp {
             }
         }
         let threshold = if o.auto {
-            (self.floor * 2.2).clamp(0.002, 0.035)
+            (self.floor * 1.7).clamp(0.0008, 0.005)
         } else {
             o.threshold as f32 / 1000.
         };
         if level > threshold {
-            self.hang = 12
+            self.hang = 17
         } else {
             self.hang = self.hang.saturating_sub(1)
         }
-        let agc = if o.agc {
-            (0.105 / level.max(0.002)).clamp(0.45, 3.)
+        let agc = if o.agc && !music {
+            if self.agc_gain == 0. {
+                self.agc_gain = 1.;
+            }
+            if level > threshold.max(0.005) {
+                let wanted = (0.105 / level).clamp(0.45, 3.);
+                self.agc_gain +=
+                    (wanted - self.agc_gain) * if wanted < self.agc_gain { 0.4 } else { 0.045 };
+            }
+            self.agc_gain
         } else {
             1.
         };
-        let target = if open && (o.push || self.hang > 0) {
+        let target = if open && (music || o.push || self.hang > 0) {
             o.gain as f32 / 100. * agc
         } else {
             0.
         };
         let old = self.gain;
-        self.gain = if target == 0. {
+        self.gain = if music {
+            target
+        } else if target == 0. {
             0.
         } else {
-            old * 0.6 + target * 0.4
+            if old == 0. {
+                target
+            } else {
+                old * 0.6 + target * 0.4
+            }
         };
         for (i, x) in frame.iter_mut().enumerate() {
             *x = if !open {
                 0.
             } else {
-                (*x * (old + (self.gain - old) * (i + 1) as f32 / N as f32)).clamp(-0.98, 0.98)
+                {
+                    let y = *x
+                        * if music {
+                            target
+                        } else {
+                            old + (self.gain - old) * (i + 1) as f32 / N as f32
+                        };
+                    if y.abs() < 0.85 {
+                        y
+                    } else {
+                        y.signum() * (0.85 + 0.13 * ((y.abs() - 0.85) / 0.13).tanh())
+                    }
+                }
             };
         }
         (rms(frame) * 500.).min(100.) as usize
     }
 }
+#[cfg(test)]
 fn encoder() -> Result<OpusEncoder> {
-    let mut e = OpusEncoder::new(48000, 1, Application::Voip)
-        .map_err(|_| anyhow::anyhow!("Ошибка Opus"))?;
+    make_encoder(false)
+}
+fn make_encoder(music: bool) -> Result<OpusEncoder> {
+    let mut e = OpusEncoder::new(
+        48000,
+        1,
+        if music {
+            Application::Audio
+        } else {
+            Application::Voip
+        },
+    )
+    .map_err(|_| anyhow::anyhow!("Ошибка Opus"))?;
     e.complexity = 5;
-    e.set_dtx(true);
+    e.set_dtx(!music);
     Ok(e)
 }
 fn compress(e: &mut OpusEncoder, x: &Frame, quality: u8, loss: u8) -> Result<Vec<u8>> {
     let (lo, hi) = match quality {
         0 => (24000, 32000),
         2 => (64000, 80000),
+        3 => (128000, 160000),
         _ => (40000, 48000),
     };
     e.bitrate_bps = if loss > 3 { lo } else { hi };
-    e.use_inband_fec = loss > 2;
+    e.use_inband_fec = quality != 3 && loss > 2;
     e.packet_loss_perc = loss.min(25) as i32;
     let mut b = [0; 512];
     let n = e
@@ -436,13 +557,11 @@ impl Audio {
                 let mut dsp = Dsp::default();
                 let start = Instant::now();
                 while c.sound.test.load(Relaxed) && start.elapsed().as_secs() < 30 {
-                    let mut frame = mic.rx.recv_timeout(Duration::from_secs(1))?;
+                    let mut frame = mic.wait(Duration::from_secs(1))?;
                     let l = dsp.process(&mut frame, &opts, true);
                     c.sound.level.store(l, Relaxed);
-                    let mut q = out.pcm.lock().unwrap();
-                    if q.len() < N * 4 {
-                        q.extend(frame.map(|x| x * opts.master as f32 / 100.));
-                    }
+                    out.pcm
+                        .force_push(frame.map(|x| x * opts.master as f32 / 100.));
                 }
                 Ok(())
             })();
@@ -463,10 +582,17 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
     }
     let mut mic: Option<Input> = None;
     let mut speaker: Option<Output> = None;
-    let mut system: Option<Input> = None;
+    let mut system: Option<SystemInput> = None;
     let mut sys_encoder = None;
     let mut opts = c.db().profile.audio.clone();
-    let mut e = encoder()?;
+    let mut music = opts.quality == 3;
+    let mut e = make_encoder(music)?;
+    let mut echo: Option<acoustic::Echo> = None;
+    let mut encoded = 0usize;
+    let mut report_start = Instant::now();
+    let mut remote_loss = 0u8;
+    let mut slow = false;
+    let mut active_tail = 0u8;
     let mut dsp = Dsp::default();
     let mut tracks = HashMap::<(String, bool), Track>::new();
     let mut gains = HashMap::new();
@@ -484,10 +610,10 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
         if !audio.matches(nonce) {
             return Ok(());
         }
-        if seq % 12 == 0 {
+        if seq.is_multiple_of(12) {
             audio.pulse(c, nonce)?;
         }
-        if seq % 5 == 0 {
+        if seq.is_multiple_of(5) {
             destinations.clear();
             let Some((n, peers)) = audio.destinations() else {
                 return Ok(());
@@ -498,9 +624,16 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
             let db = c.db();
             let next = &db.profile.audio;
             let change = next.input != opts.input || next.output != opts.output;
+            if music != (next.quality == 3) {
+                music = next.quality == 3;
+                e = make_encoder(music)?;
+                dsp = Dsp::default();
+            }
             opts = next.clone();
             for id in &peers {
-                if let Some(conn) = audio.media_connection(c, id, nonce) {
+                if audio.supports(id, 2)
+                    && let Some(conn) = audio.media_connection(c, id, nonce)
+                {
                     destinations.push((id.clone(), conn))
                 }
                 gains.insert(
@@ -515,8 +648,14 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                 );
             }
             drop(db);
+            remote_loss = audio.peers().values().map(|p| p.loss).max().unwrap_or(0);
+            slow = destinations.iter().any(|(_, conn)| {
+                conn.paths()
+                    .iter()
+                    .any(|p| p.is_selected() && p.rtt() > Duration::from_millis(350))
+            });
             tracks.retain(|(k, _), v| peers.contains(k) && v.age < 250);
-            if !synthetic && (seq % 100 == 0 || change) {
+            if !synthetic && (seq.is_multiple_of(100) || change) {
                 let old = warned;
                 let i = device(true, &opts.input);
                 let o = device(false, &opts.output);
@@ -526,6 +665,7 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                             || i.as_ref().ok().and_then(|x| x.name().ok()).as_ref() != Some(&m.name)
                     })
                 {
+                    echo = None;
                     mic = i.and_then(|d| input(d, false)).ok();
                 }
                 if change
@@ -534,6 +674,7 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                             || o.as_ref().ok().and_then(|x| x.name().ok()).as_ref() != Some(&m.name)
                     })
                 {
+                    echo = None;
                     speaker = o.and_then(output).ok();
                 }
                 warned = mic.is_none() || speaker.is_none();
@@ -541,6 +682,15 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                     c.notice("Нет микрофона или наушников. Проверьте «Голос и видео». Переподключение автоматически.");
                 }
             }
+            let use_echo = speaker
+                .as_ref()
+                .is_some_and(|s| acoustic::enabled(opts.echo, &s.name, music));
+            if !use_echo {
+                echo = None
+            } else if echo.is_none() {
+                echo = Some(acoustic::Echo::new()?);
+            }
+            audio.aec.store(echo.is_some(), Relaxed);
             if let Some((id, conn)) = destinations.first() {
                 if audio.camera.load(Relaxed) && audio.video_allowed(id, &nonce) {
                     if camera != Some(conn.stable_id()) {
@@ -582,6 +732,16 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                 .unwrap()
                 .get_or_insert_with(Instant::now);
         }
+        audio.loss.store(loss as usize, Relaxed);
+        audio.buffer_ms.store(
+            tracks
+                .values()
+                .map(|v| v.delay as usize * 20)
+                .max()
+                .unwrap_or(0),
+            Relaxed,
+        );
+        let loss = remote_loss.max(loss).max(if slow { 4 } else { 0 });
         let remaining = audio.chime.load(Relaxed);
         if remaining > 0 {
             for (i, x) in mix.iter_mut().enumerate() {
@@ -598,12 +758,9 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
         }
         limit(&mut mix, opts.master as f32 / 100., &mut limiter);
         if let Some(out) = &speaker {
-            let mut q = out.pcm.lock().unwrap();
-            if audio.deaf.load(Relaxed) {
-                q.clear()
-            } else if q.len() < N * 5 {
-                q.extend(mix);
-            }
+            out.muted.store(audio.deaf.load(Relaxed), Relaxed);
+            out.pcm.force_push(mix);
+            audio.underruns.store(out.underruns.load(Relaxed), Relaxed);
         }
         let transmit = |kind: u8, data: Vec<u8>| {
             if data.len() < 2 {
@@ -621,10 +778,10 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
             system = None;
             sys_encoder = None
         } else if system.is_none() && !synthetic {
-            match device(false, "").and_then(|d| input(d, true)) {
+            match system_input() {
                 Ok(v) => {
                     system = Some(v);
-                    sys_encoder = Some(encoder()?);
+                    sys_encoder = Some(make_encoder(true)?);
                 }
                 Err(_) => {
                     audio.loopback.store(false, Relaxed);
@@ -637,11 +794,11 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                 audio.loopback.store(false, Relaxed);
                 c.notice("Устройство системного звука отключилось.");
             }
-            if let Ok(x) = sys.rx.try_recv() {
-                transmit(24, compress(encoder, &x, 1, loss)?);
+            if let Some(x) = sys.rx.pop() {
+                transmit(24, compress(encoder, &x, 3, loss)?);
             }
         }
-        let mut samples = mic.as_ref().and_then(|m| m.rx.try_recv().ok());
+        let mut samples = mic.as_ref().and_then(|m| m.rx.pop());
         if synthetic {
             let wave = std::array::from_fn(|i| {
                 let t = (seq as usize * N + i) as f32;
@@ -650,14 +807,28 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
             });
             if audio.loopback.load(Relaxed) && audio.sharing.load(Relaxed) {
                 if sys_encoder.is_none() {
-                    sys_encoder = Some(encoder()?);
+                    sys_encoder = Some(make_encoder(true)?);
                 }
-                transmit(24, compress(sys_encoder.as_mut().unwrap(), &wave, 1, loss)?);
+                transmit(24, compress(sys_encoder.as_mut().unwrap(), &wave, 3, loss)?);
             }
             samples = Some(wave);
         }
         let open = !audio.muted.load(Relaxed) && (!opts.push || audio.ptt.load(Relaxed));
         if let Some(mut x) = samples {
+            if let Some(out) = &speaker {
+                if let Some(aec) = echo.as_mut() {
+                    let reference = out.reference.pop().unwrap_or([0.; N]);
+                    if rms(&reference) > 0.0002 {
+                        active_tail = 14
+                    }
+                    if active_tail > 0 {
+                        aec.apply(&mut x, &reference);
+                        active_tail -= 1;
+                    }
+                } else {
+                    while out.reference.pop().is_some() {}
+                }
+            }
             let level = dsp.process(&mut x, &opts, open);
             audio.level.store(level, Relaxed);
             #[cfg(test)]
@@ -669,10 +840,20 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                     .get_or_insert_with(Instant::now);
             }
             if open {
-                transmit(23, compress(&mut e, &x, opts.quality, loss)?);
+                let packet = compress(&mut e, &x, opts.quality, loss)?;
+                encoded += packet.len();
+                transmit(23, packet);
             }
         } else {
             audio.level.store(0, Relaxed)
+        }
+        if report_start.elapsed() >= Duration::from_secs(1) {
+            audio.bitrate.store(
+                encoded * 8 / report_start.elapsed().as_millis().max(1) as usize,
+                Relaxed,
+            );
+            encoded = 0;
+            report_start = Instant::now();
         }
         seq = seq.wrapping_add(1);
         deadline += Duration::from_millis(20);
@@ -746,4 +927,75 @@ mod checks {
             .join()
             .unwrap();
     }
+}
+
+#[cfg(test)]
+#[path = "acoustic_tests.rs"]
+mod acoustic_tests;
+
+#[cfg(windows)]
+type SystemInput = Input;
+#[cfg(windows)]
+fn system_input() -> Result<Input> {
+    device(false, "").and_then(|d| input(d, true))
+}
+#[cfg(not(windows))]
+struct SystemInput {
+    rx: Blocks,
+    bad: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    child: std::process::Child,
+}
+#[cfg(target_os = "linux")]
+impl Drop for SystemInput {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+#[cfg(target_os = "linux")]
+fn system_input() -> Result<SystemInput> {
+    use std::{
+        io::Read,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new("parec")
+        .args([
+            "--device=@DEFAULT_MONITOR@",
+            "--raw",
+            "--format=float32le",
+            "--rate=48000",
+            "--channels=1",
+            "--latency-msec=40",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut pipe = child.stdout.take().context("Monitor")?;
+    let stream = SystemInput {
+        child,
+        rx: Arc::new(ArrayQueue::new(4)),
+        bad: Arc::new(AtomicBool::new(false)),
+    };
+    let tx = stream.rx.clone();
+    let flag = stream.bad.clone();
+    std::thread::Builder::new()
+        .name("monitor".into())
+        .spawn(move || {
+            let mut raw = [0; 4 * N];
+            while pipe.read_exact(&mut raw).is_ok() {
+                tx.force_push(std::array::from_fn(|i| {
+                    f32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap())
+                }));
+            }
+            flag.store(true, Relaxed);
+        })?;
+    Ok(stream)
+}
+#[cfg(target_os = "android")]
+fn system_input() -> Result<SystemInput> {
+    Ok(SystemInput {
+        rx: crate::android::system_audio(),
+        bad: Arc::new(AtomicBool::new(false)),
+    })
 }

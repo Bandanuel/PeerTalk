@@ -1,0 +1,97 @@
+package org.peertalk;
+import android.app.*;
+import android.content.*;
+import android.net.*;
+import android.os.*;
+import android.security.keystore.*;
+import java.security.KeyStore;
+import java.util.Arrays;
+import java.util.concurrent.*;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
+import org.json.*;
+
+public final class App extends Application {
+    static { System.loadLibrary("peertalk"); }
+    static native void trust(App app);
+    static native String boot(App app, String path);
+    static native String command(String cmd);
+    static native void pixels(byte[] rgba,int w,int h,int stride);
+    static native void pcm(short[] data);
+    static native byte[] view();
+    static volatile String error;
+    static volatile boolean ready;
+    static final ExecutorService worker=Executors.newSingleThreadExecutor();
+    static final Handler ui=new Handler(Looper.getMainLooper());
+    static JSONObject obj(Object... pairs) {
+        JSONObject o=new JSONObject();
+        try{for(int i=0;i<pairs.length;i+=2)o.put((String)pairs[i],pairs[i+1]);}
+        catch(JSONException e){throw new IllegalArgumentException(e);}
+        return o;
+    }
+    static JSONObject run(String cmd,Object... pairs){
+        try{
+            JSONObject j=obj(pairs); j.put("cmd",cmd);
+            return new JSONObject(command(j.toString()));
+        }catch(Exception e){return obj("error","Ошибка команды");}
+    }
+    @Override public void onCreate(){
+        super.onCreate();
+        NotificationManager nm=getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel("in","Сообщения и звонки",NotificationManager.IMPORTANCE_HIGH));
+        nm.createNotificationChannel(new NotificationChannel("talk","Активный разговор",NotificationManager.IMPORTANCE_LOW));
+        worker.execute(()->{
+            try{
+                trust(this);
+                JSONObject r=new JSONObject(boot(this,getNoBackupFilesDir().getAbsolutePath()));
+                if(r.has("error")){error=r.optString("error");return;}
+                ready=true;
+                ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+                cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback(){
+                    final Runnable retry=()->worker.execute(()->run("retry"));
+                    private void changed(){ui.removeCallbacks(retry);ui.postDelayed(retry,900);}
+                    @Override public void onAvailable(Network net){changed();}
+                    @Override public void onLost(Network net){changed();}
+                });
+            }catch(Exception e){error="Не удалось запустить сеть или открыть профиль";}
+        });
+    }
+    public byte[] protect(byte[] input,boolean encrypt) throws Exception {
+        final String alias="org.peertalk.profile.v1";
+        KeyStore ks=KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if(encrypt&&!ks.containsAlias(alias)){
+            KeyGenerator kg=KeyGenerator.getInstance("AES","AndroidKeyStore");
+            kg.init(new KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256).setRandomizedEncryptionRequired(true).build());
+            kg.generateKey();
+        }
+        SecretKey key=(SecretKey)ks.getKey(alias,null);
+        Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
+        if(!encrypt){
+            if(input.length!=92)throw new IllegalArgumentException();
+            c.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,input,0,12));
+            return c.doFinal(input,12,input.length-12);
+        }
+        try{
+            c.init(Cipher.ENCRYPT_MODE,key);
+            byte[] body=c.doFinal(input),iv=c.getIV();
+            if(iv.length!=12)throw new IllegalStateException();
+            byte[] result=Arrays.copyOf(iv,12+body.length);
+            System.arraycopy(body,0,result,12,body.length);
+            return result;
+        }finally{Arrays.fill(input,(byte)0);}
+    }
+    static PendingIntent open(Context c){
+        return PendingIntent.getActivity(c,0,new Intent(c,Main.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+    public void alert(String text){
+        try{
+            Notification n=new Notification.Builder(this,"in").setSmallIcon(R.drawable.icon)
+                .setContentTitle("PeerTalk").setContentText(text).setContentIntent(open(this))
+                .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build();
+            getSystemService(NotificationManager.class).notify(11,n);
+        }catch(SecurityException ignored){}
+    }
+}

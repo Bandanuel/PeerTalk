@@ -90,6 +90,7 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
             bytes: std::borrow::Cow::Owned([154u8, 181, 120, 255].repeat(256)),
         })?,
         "min" => w.set_minimized(i(1) > 0.),
+        "test-invite" => return Ok(json!({"text":a.core.invite()?})),
         "clip" => return Ok(json!({"text":arboard::Clipboard::new()?.get_text()?})),
         "decorated" => {
             let t = u
@@ -271,6 +272,9 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
             .system_received
             .load(std::sync::atomic::Ordering::Relaxed)
     );
+    v["capture_pid"] = json!(crate::screen::PID.load(std::sync::atomic::Ordering::Relaxed));
+    v["capture_workers"] = json!(crate::screen::WORKERS.load(std::sync::atomic::Ordering::Relaxed));
+    v["held_frames"] = json!(a.core.sound.latest.lock().unwrap().is_some() as u8);
     v["cards"] = json!(0);
     if let Some(t) = a.talk.borrow().as_ref() {
         v["cards"] = json!(t.get_cards().row_count());

@@ -1,0 +1,15 @@
+release Windows
+warning: `libp2p-tls` (lib) generated 11 warnings
+    Finished `release` profile [optimized] target(s) in 1m 06s
+release Linux
+warning: `libp2p-tls` (lib) generated 11 warnings
+    Finished `release` profile [optimized] target(s) in 2m 00s
+release Android
+warning: `libp2p-tls` (lib) generated 11 warnings
+    Finished `release` profile [optimized] target(s) in 1m 16s
+Linux tests --no-run
+warning: `libp2p-tls` (lib) generated 11 warnings
+    Finished `release` profile [optimized] target(s) in 6m 51s
+Windows Clippy with -D warnings for application
+warning: `libp2p-tls` (lib) generated 11 warnings
+    Finished `release` profile [optimized] target(s) in 32.63s

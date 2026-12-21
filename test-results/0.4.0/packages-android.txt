@@ -1,0 +1,62 @@
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): false
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=PeerTalk local test build
+Signer #1 certificate SHA-256 digest: 8410d6c55f7c302627911fd01ddefd245f406dfbf13dbc7a1a53b8fa914cc339
+Signer #1 certificate SHA-1 digest: 3edf9e6a3d379c51f769f2fb6ee821df5468b109
+Signer #1 certificate MD5 digest: 07e3b792f0311478a5ea3874724d0a8b
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 3072
+Signer #1 public key SHA-256 digest: 0dcc22524cb1ed2960152b07e3514dc853f7fdf3487bfb81ca7959188534ac75
+Signer #1 public key SHA-1 digest: bd53ba6064315a5b7b120098901cf3a21ffb40ca
+Signer #1 public key MD5 digest: b6601d47a0fc4298db9957f717b8a865
+package: name='org.peertalk' versionCode='400' versionName='0.4.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+minSdkVersion:'28'
+targetSdkVersion:'35'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.RECORD_AUDIO'
+uses-permission: name='android.permission.MODIFY_AUDIO_SETTINGS'
+uses-permission: name='android.permission.BLUETOOTH' maxSdkVersion='30'
+uses-permission: name='android.permission.BLUETOOTH_CONNECT'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_MICROPHONE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION'
+application-label:'PeerTalk'
+application-icon-160:'res/drawable/icon.xml'
+application: label='PeerTalk' icon='res/drawable/icon.xml'
+launchable-activity: name='org.peertalk.Main'  label='' icon=''
+feature-group: label=''
+  uses-feature-not-required: name='android.hardware.bluetooth'
+  uses-feature-not-required: name='android.hardware.microphone'
+  uses-feature: name='android.hardware.faketouch'
+  uses-implied-feature: name='android.hardware.faketouch' reason='default feature for all apps'
+main
+other-services
+supports-screens: 'small' 'normal' 'large' 'xlarge'
+supports-any-density: 'true'
+locales: '--_--'
+densities: '160'
+native-code: 'arm64-v8a'
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x3fc870 0x3fc870 R   0x4000
+  LOAD           0x3fc880 0x0000000000400880 0x0000000000400880 0x85b160 0x85b160 R E 0x4000
+  LOAD           0xc579e0 0x0000000000c5f9e0 0x0000000000c5f9e0 0x099158 0x099620 RW  0x4000
+  LOAD           0xcf0b80 0x0000000000cfcb80 0x0000000000cfcb80 0x00bcb8 0x00cb38 RW  0x4000
+  0x0000000000000001 (NEEDED)       Shared library: [libaaudio.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libdl.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libm.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libc.so]
+   176: 000000000042fb30  1988 FUNC    GLOBAL DEFAULT    13 Java_org_peertalk_App_boot
+   177: 00000000004302f4   376 FUNC    GLOBAL DEFAULT    13 Java_org_peertalk_App_command
+   178: 000000000043046c  1368 FUNC    GLOBAL DEFAULT    13 Java_org_peertalk_App_pcm
+   179: 00000000004309c4   568 FUNC    GLOBAL DEFAULT    13 Java_org_peertalk_App_pixels
+   180: 0000000000430bfc    52 FUNC    GLOBAL DEFAULT    13 Java_org_peertalk_App_trust
+   181: 0000000000430c30   396 FUNC    GLOBAL DEFAULT    13 Java_org_peertalk_App_view

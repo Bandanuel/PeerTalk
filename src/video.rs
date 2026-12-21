@@ -1,9 +1,12 @@
 //! Windows camera. The caller has already explicitly started or accepted a video call.
 use crate::net::{Event, Shared};
-use anyhow::{Context, Result, ensure};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use image::{ImageDecoder, ImageReader};
 use iroh::endpoint::Connection;
 use std::{io::Cursor, time::Duration};
+#[cfg(windows)]
 use windows::{
     Graphics::Imaging::BitmapSize,
     Media::{
@@ -16,6 +19,7 @@ use windows::{
 pub const W: u32 = 320;
 pub const H: u32 = 180;
 const MAX: usize = 64 * 1024;
+#[cfg(any(windows, test))]
 pub fn jpg(rgb: &[u8]) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 65).encode(
@@ -33,6 +37,14 @@ pub fn read_jpg(bytes: &[u8]) -> Result<Vec<u8>> {
     ensure!(d.dimensions() == (W, H), "Неверный размер кадра");
     Ok(image::DynamicImage::from_decoder(d)?.into_rgb8().into_raw())
 }
+#[cfg(not(windows))]
+pub fn camera(c: Shared, _: String, _: [u8; 8], _: Connection, _: tokio::runtime::Handle) {
+    c.sound
+        .camera
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    c.notice("Камера отправителя недоступна на этой платформе. Голосовой вызов продолжается.")
+}
+#[cfg(windows)]
 pub fn camera(
     c: Shared,
     id: String,
@@ -60,12 +72,13 @@ pub fn camera(
     DataReader::FromBuffer(&buf)?.ReadBytes(&mut data)?;
     bitmap.Close()?;frame.Close()?;
     let mut rgb=Vec::with_capacity((W*H*3)as usize);
-    for pixel in data.chunks_exact(4){rgb.extend([pixel[2],pixel[1],pixel[0]]);}
+    for pixel in data.as_chunks::<4>().0{rgb.extend([pixel[2],pixel[1],pixel[0]]);}
     let jpeg=jpg(&rgb)?;
     if jpeg.len()>MAX||!c.sound.camera.load(std::sync::atomic::Ordering::Relaxed)||!c.sound.video_allowed(&id,&nonce){continue}
     handle.block_on(async{
      tokio::time::timeout(Duration::from_secs(2),async{
       let mut stream=conn.open_uni().await?;
+      stream.set_priority(-5)?;
       stream.write_all(&nonce).await?;stream.write_all(&jpeg).await?;stream.finish()?;
       let _=stream.stopped().await;Ok::<_,anyhow::Error>(())
      }).await?
@@ -87,6 +100,15 @@ pub async fn incoming(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
             tokio::time::timeout(Duration::from_secs(4), stream.read_exact(&mut nonce)).await,
             Ok(Ok(_))
         ) {
+            continue;
+        }
+        if &nonce == crate::sound::CONTROL {
+            if let Ok(Ok(b)) =
+                tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(1000)).await
+                && matches!(b.first(), Some(20..=22))
+            {
+                c.sound.packet(c, id, conn, &b);
+            }
             continue;
         }
         let sharing = c.sound.incoming_screen(id, &nonce);

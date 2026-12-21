@@ -63,7 +63,8 @@ export component Main inherits Window {
     in-out property <[string]> devices-in;
     in-out property <[string]> devices-out;
     in-out property <bool> agc;
-    in-out property <bool> suppress;
+    in-out property <int> echo;
+    in-out property <int> noise;
     in-out property <bool> auto-vad;
     in-out property <bool> push;
     in-out property <bool> testing;
@@ -512,10 +513,12 @@ export component Main inherits Window {
 
                     Check{caption:"Автоматический порог речи";value<=>root.auto-vad;}
                     Check{caption:"Автоматическое усиление";value<=>root.agc;}
-                    Check{caption:"Подавление постоянного шума";value<=>root.suppress;}
+                    ComboBox{model:["Шумоподавление · выкл.","Шумоподавление · лёгкое","Шумоподавление · стандарт"];current-index<=>root.noise;enabled:root.quality!=3;}
+                    ComboBox{model:["Эхоподавление · выкл.","Эхоподавление · авто","Эхоподавление · вкл."];current-index<=>root.echo;}
                     Check{caption:"Говорить при удержании клавиши";value<=>root.push;}
-                    ComboBox{model:["Экономия · 24–32 кбит/с","Стандарт · 40–48 кбит/с","Высокое · 64–80 кбит/с"];current-index<=>root.quality;}
+                    ComboBox{model:["Экономия · 24–32 кбит/с","Стандарт · 40–48 кбит/с","Высокое · 64–80 кбит/с","Музыка · 128–160 кбит/с"];current-index<=>root.quality;}
                     Rule{}
+                    if root.quality==3:Label{text:"Музыка отключает порог, автоусиление и очистку шума. Рекомендуются наушники.";wrap:word-wrap;font-size:12px;}
                     Label{text:"Выход · наушники или динамики";font-weight:600;}
                     ComboBox{model:root.devices-out;current-index<=>root.output-idx;}
                     HorizontalLayout{spacing:6px;
@@ -633,7 +636,7 @@ export component Main inherits Window {
                 if root.panel=="about":VerticalLayout{spacing:11px;
                     Button{title:"Проверить файл обновления";clicked=>{root.act("verify-package");}}
                     Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:75px;height:75px;}
-                    Label{wrap:word-wrap;text:"PeerTalk 0.3.0  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
+                    Label{wrap:word-wrap;text:"PeerTalk 0.4.0  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
                     Label{text:"Переписка и звонки идут через зашифрованное соединение между устройствами. Для доставки оба приложения должны быть открыты.";wrap:word-wrap;}
                     Label{text:"При прямой связи собеседнику виден ваш IP. Службы поиска и ретрансляторы видят сетевые метаданные. Локальный поиск публикует ID в вашей сети.";wrap:word-wrap;color:#68765c;}
                     Button{title:"Настройки сети";clicked=>{root.act("settings");}}

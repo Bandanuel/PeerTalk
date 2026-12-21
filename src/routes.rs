@@ -58,6 +58,7 @@ impl Routing {
     pub(super) fn reset(&self) {
         for a in self.attempts.lock().unwrap().values_mut() {
             a.due = None;
+            a.fails = 0;
         }
     }
     pub(super) fn success(&self, id: &str) {
@@ -289,10 +290,10 @@ impl Core {
     pub(super) fn remember(&self, id: &str, conn: &Connection) {
         let mut ips = Vec::new();
         for path in conn.paths().iter() {
-            if let TransportAddr::Ip(a) = path.remote_addr() {
-                if Routes::allowed(a) {
-                    ips.push(*a);
-                }
+            if let TransportAddr::Ip(a) = path.remote_addr()
+                && Routes::allowed(a)
+            {
+                ips.push(*a);
             }
         }
         if ips.is_empty() {
@@ -368,6 +369,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                 if let Ok(list) = ep.address_lookup() {
                     list.add(service.clone());
                     *core.routing.dht.lock().unwrap() = Some(service);
+                    core.routing.reset();
                     core.dial.notify_one();
                 }
             } else {
@@ -427,8 +429,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                 e.network_change().await;
             }
             if resumed || prev.ip_addrs().ne(now.ip_addrs()) {
-                c.routing.reset();
-                c.dial.notify_one();
+                c.refresh_routes();
             }
             prev = now;
             previous = SystemTime::now();
@@ -538,7 +539,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
         due.sort_by_key(|r| r.0);
         let mut delay = Duration::from_secs(300);
         for (when, id, hints) in due {
-            if c.connected(&id) || c.connecting.lock().unwrap().contains(&id) {
+            if c.online(&id).is_some() || c.connecting.lock().unwrap().contains_key(&id) {
                 continue;
             }
             if when > Instant::now() {
@@ -550,9 +551,21 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 break;
             };
             let Ok(pk) = parse(&id) else { continue };
-            c.connecting.lock().unwrap().insert(id.clone());
+            let attempt_id = uid();
+            let mut generation = c.generation.subscribe();
+            c.connecting
+                .lock()
+                .unwrap()
+                .insert(id.clone(), attempt_id.clone());
+            let upgrade = c.tcp.lock().unwrap().contains_key(&id);
+            let mut skip_cache = false;
             c.routing.modify(&id, |a| {
-                a.phase = "Подключение…";
+                skip_cache = !c.mode.lan_only && a.fails % 3 == 2;
+                a.phase = if upgrade {
+                    ""
+                } else {
+                    "Подключение…"
+                };
                 a.due = None;
             });
             let mut target = c
@@ -563,7 +576,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 .cloned()
                 .unwrap_or_else(|| EndpointAddr::new(pk));
             let mut alt = vec![];
-            if let Some(h) = hints {
+            if let Some(h) = hints.filter(|_| !skip_cache) {
                 for ip in h.udp {
                     if !c.mode.lan_only || private(&ip) {
                         target = target.with_ip_addr(ip);
@@ -574,6 +587,9 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     .into_iter()
                     .filter(|a| !c.mode.lan_only || private(a))
                     .collect();
+            }
+            if upgrade {
+                alt.clear()
             }
             let c = c.clone();
             let e = e.clone();
@@ -611,12 +627,16 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         result=&mut tcp=>match result{Ok(l)=>Ok(Err(l)),Err(_)=>quic.await.map(Ok)}
                     }
                 };
-                let result = timeout(
+                let result = tokio::select! {r = timeout(
                     Duration::from_secs(if c.mode.lan_only { 10 } else { 35 }),
                     attempt,
-                )
-                .await;
+                ) => Some(r),
+                _=generation.changed()=>None,
+                _=e.closed()=>None,
+                };
                 drop(slot);
+                let cancelled = result.is_none();
+                let result = result.unwrap_or(Ok(Err(anyhow!("смена сети"))));
                 let ok = match result {
                     Ok(Ok(Ok(link))) => session(c.clone(), link, true).await.is_ok(),
                     Ok(Ok(Err(s))) => tcp::run(c.clone(), e.clone(), id.clone(), s, true, None)
@@ -624,7 +644,12 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         .is_ok(),
                     _ => false,
                 };
-                if !ok && !c.connected(&id) {
+                if !ok && !cancelled && c.tcp.lock().unwrap().contains_key(&id) {
+                    c.routing.modify(&id, |a| {
+                        a.phase = "";
+                        a.due = Some(Instant::now() + Duration::from_secs(90));
+                    });
+                } else if !ok && !cancelled && !c.connected(&id) {
                     c.log("DIAL_OR_ACK_FAILED");
                     c.routing.failed(
                         &id,
@@ -635,7 +660,10 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         },
                     );
                 }
-                c.connecting.lock().unwrap().remove(&id);
+                c.connecting
+                    .lock()
+                    .unwrap()
+                    .retain(|key, v| key != &id || *v != attempt_id);
                 c.dial.notify_one();
                 c.changed();
             });
@@ -646,6 +674,15 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_after_network_change_clears_backoff() {
+        let r = Routing::default();
+        r.failed("a", "offline");
+        assert!(r.due("a") > Instant::now());
+        r.reset();
+        assert!(r.due("a") <= Instant::now());
+        assert_eq!(r.attempts.lock().unwrap()["a"].fails, 0);
+    }
     #[test]
     fn direct_publication_filter() {
         for ip in [

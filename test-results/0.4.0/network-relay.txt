@@ -1,0 +1,28 @@
+Поиск ретранслятора…
+OK backup, bad password, ID, damaged ciphertext, unsafe path & size
+Поиск ретранслятора…
+Relay подключён
+Relay подключён
+OK other process
+OK other process
+OK oversized network frame rejected
+OK contact request
+OK authenticated session
+route Защищённая связь через relay
+OK authenticated session
+route Защищённая связь через relay
+OK initial message
+OK read receipt
+OK edit delivered
+OK edited
+OK incoming attachment
+OK encrypted DB, replay, tombstone, exact streamed attachment and encrypted storage
+OK deleted & file acknowledged
+OK reverse reply
+OK reverse read receipt
+OK disconnect
+OK queued while offline
+OK same identity after restart, message received
+OK offline queue drained
+OK finished
+PASS relay

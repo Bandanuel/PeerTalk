@@ -1,0 +1,348 @@
+package org.peertalk;
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.media.*;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
+import android.os.*;
+import android.text.InputType;
+import android.view.*;
+import android.widget.*;
+import android.util.Base64;
+import java.io.*;
+import java.nio.*;
+import java.util.*;
+import org.json.*;
+import static org.peertalk.App.obj;
+
+public final class Main extends Activity {
+    final int green=0xff486939,ink=0xff253522,cream=0xfff7f9ef,berry=0xffac3656,pink=0xffffe3ea,mint=0xffe2efcf;
+    LinearLayout root,toolbar,content,footer,callBar;
+    ScrollView scroll;
+    EditText draft;
+    ImageView screen;
+    String peer="",pending="",pendingId="",lastCall="",lastRows="";
+    JSONObject snapshot=new JSONObject();
+    long rev=0;
+    boolean visible,loading,systemSound;
+    TextView metrics;
+    int dp(int v){return Math.round(getResources().getDisplayMetrics().density*v);}
+    LinearLayout box(boolean horizontal){
+        LinearLayout l=new LinearLayout(this);
+        l.setOrientation(horizontal?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        l.setGravity(horizontal?Gravity.CENTER_VERTICAL:Gravity.START);return l;
+    }
+    LinearLayout row(LinearLayout parent){LinearLayout b=box(true);parent.addView(b,-1,-2);return b;}
+    void flex(LinearLayout l,View v){l.addView(v,new LinearLayout.LayoutParams(0,-2,1));}
+    void fill(View v,int color,int radius){
+        GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));v.setBackground(d);
+    }
+    TextView text(String t,int size,int color){
+        TextView v=new TextView(this);v.setText(t);v.setTextColor(color);v.setTextSize(size);
+        v.setPadding(dp(10),dp(8),dp(10),dp(8));return v;
+    }
+    Button button(String label, Runnable action){
+        Button b=new Button(this);b.setAllCaps(false);b.setText(label);b.setTextSize(14);
+        b.setMinWidth(0);b.setMinimumWidth(dp(46));b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));
+        b.setTextColor(green);b.setPadding(dp(10),0,dp(10),0);b.setBackgroundColor(Color.TRANSPARENT);
+        b.setOnClickListener(v->action.run());return b;
+    }
+    Button solid(String label,int color,Runnable action){
+        Button b=button(label,action);fill(b,color,16);b.setTextColor(Color.WHITE);return b;
+    }
+    EditText input(String hint){EditText e=new EditText(this);e.setHint(hint);e.setTextSize(16);e.setTextColor(ink);e.setMaxLines(4);return e;}
+    void say(String s){if(visible&&!s.isEmpty())Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+    void send(String cmd,Object... pairs){
+        App.worker.execute(()->{
+            JSONObject r=App.run(cmd,pairs);
+            App.ui.post(()->{
+                if(r.has("error"))say(r.optString("error"));
+                else if(cmd.equals("send")&&peer.equals(pairs[1])&&draft.getText().toString().equals(pairs[3]))draft.setText("");
+                rev=0;
+            });
+        });
+    }
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        root=box(false);root.setBackgroundColor(cream);root.setPadding(dp(10),dp(6),dp(10),dp(6));
+        root.setOnApplyWindowInsetsListener((v,i)->{
+            if(Build.VERSION.SDK_INT>=35){
+                Insets edge=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.ime()|WindowInsets.Type.displayCutout());
+                v.setPadding(edge.left+dp(10),edge.top,edge.right+dp(10),edge.bottom);
+            }return i;
+        });
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        toolbar=row(root);callBar=box(false);root.addView(callBar,-1,-2);
+        screen=new ImageView(this);screen.setAdjustViewBounds(true);screen.setVisibility(View.GONE);
+        root.addView(screen,-1,dp(152));
+        scroll=new ScrollView(this);content=box(false);scroll.addView(content);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        footer=row(root);draft=input("Сообщение");flex(footer,draft);
+        footer.addView(solid("Отправить",green,()->send("send","id",peer,"text",draft.getText().toString())));
+        footer.setVisibility(View.GONE);setContentView(root);
+        content.addView(text("PeerTalk · Открываем профиль…",20,green));
+        if(Build.VERSION.SDK_INT>=33&&!allowed(Manifest.permission.POST_NOTIFICATIONS))requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},30);
+    }
+    @Override public void onResume(){super.onResume();visible=true;rev=0;App.ui.post(refresh);App.ui.post(frames);}
+    @Override public void onPause(){visible=false;App.ui.removeCallbacks(refresh);App.ui.removeCallbacks(frames);super.onPause();}
+    @Override public void onBackPressed(){if(peer.isEmpty())super.onBackPressed();else select("");}
+    void select(String id){
+        peer=id;rev=0;draft.setText("");lastRows="";content.removeAllViews();
+        if(!id.isEmpty())send("read","id",id);
+    }
+    final Runnable refresh=new Runnable(){
+        public void run(){
+            if(!visible)return;
+            if(App.error!=null){content.removeAllViews();content.addView(text(App.error,16,berry));return;}
+            if(App.ready&&!loading){
+                loading=true;
+                String id=peer;long previous=rev;
+                App.worker.execute(()->{
+                    JSONObject s=App.run("state","id",id,"rev",previous);
+                    App.ui.post(()->{
+                        loading=false;
+                        if(!visible||!id.equals(peer)||previous!=rev)return;
+                        if(s.has("error")){say(s.optString("error"));return;}
+                        if(s.has("notice"))say(s.optString("notice"));
+                        if(s.has("rows")){snapshot=s;rev=s.optLong("rev");render();}
+                        call(s);
+                    });
+                });
+            }
+            App.ui.postDelayed(this,lastCall.isEmpty()?900:420);
+        }
+    };
+    final Runnable frames=new Runnable(){
+        public void run(){
+            if(!visible)return;
+            if(screen.getVisibility()==View.VISIBLE){
+                byte[] b=App.view();
+                if(b!=null&&b.length>=8){
+                    ByteBuffer bb=ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+                    int w=bb.getInt(),h=bb.getInt();
+                    if(w>0&&w<=1280&&h>0&&h<=720&&bb.remaining()==3*w*h){
+                        int[] rgb=new int[w*h];
+                        for(int i=0;i<rgb.length;i++)rgb[i]=0xff000000|((bb.get()&255)<<16)|((bb.get()&255)<<8)|(bb.get()&255);
+                        screen.setImageBitmap(Bitmap.createBitmap(rgb,w,h,Bitmap.Config.ARGB_8888));
+                    }
+                }
+            }
+            App.ui.postDelayed(this,screen.getVisibility()==View.VISIBLE?100:600);
+        }
+    };
+    void render(){
+        JSONArray rows=snapshot.optJSONArray("rows");
+        if(rows==null)return;
+        toolbar.removeAllViews();footer.setVisibility(View.GONE);
+        if(peer.isEmpty()){
+            TextView brand=text("PeerTalk",23,green);brand.setTypeface(Typeface.DEFAULT_BOLD);flex(toolbar,brand);
+            toolbar.addView(button("Профиль",this::settings));toolbar.addView(solid("+ Чат",green,this::add));
+            content.removeAllViews();
+            LinearLayout me=box(false);fill(me,mint,18);content.addView(me,-1,-2);
+            me.addView(text(snapshot.optString("name"),18,ink));
+            TextView id=text(snapshot.optString("me"),13,green);id.setTextIsSelectable(true);me.addView(id);
+            LinearLayout line=row(me);
+            flex(line,button("Копировать ID",()->copy(snapshot.optString("me"))));
+            flex(line,button("Создать группу",this::group));
+            content.addView(text(snapshot.optString("network"),13,green));
+            if(rows.length()==0)content.addView(text("Начните с «+ Чат» и вставьте ID друга или приглашение.",16,ink));
+            for(int i=0;i<rows.length();i++){
+                JSONObject item=rows.optJSONObject(i);String key=item.optString("id");
+                String status=item.optString("status");
+                String sub=status.equals("Incoming")?"Запрос на добавление":status.equals("Join")?"Приглашение в группу":
+                  status.equals("Friend")||status.equals("Group")?item.optString("route"):status.equals("Blocked")?"Заблокирован":"Ожидание подтверждения";
+                LinearLayout r=row(content);r.setMinimumHeight(dp(72));
+                String name=item.optString("name","?");
+                TextView mark=text(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(Locale.ROOT),18,green);
+                mark.setGravity(Gravity.CENTER);fill(mark,i%2==0?mint:pink,23);r.addView(mark,dp(46),dp(46));
+                LinearLayout labels=box(false);flex(r,labels);
+                labels.addView(text(name,17,ink));labels.addView(text(sub,12,green));
+                if(item.optInt("unread")>0)r.addView(text(""+item.optInt("unread"),15,berry));
+                r.setOnClickListener(v->select(key));
+            }
+            return;
+        }
+        toolbar.addView(button("‹ Чаты",()->select("")));
+        JSONObject item=null;
+        for(int i=0;i<rows.length();i++)if(rows.optJSONObject(i).optString("id").equals(peer))item=rows.optJSONObject(i);
+        if(item==null){select("");return;}
+        String st=item.optString("status");boolean open=st.equals("Friend")||st.equals("Group");
+        TextView title=text(item.optString("name"),17,ink);title.setMaxLines(2);flex(toolbar,title);
+        if(!peer.startsWith("g-"))title.setOnClickListener(v->copy(peer));
+        if(open)toolbar.addView(button("Звонок",()->start("call")));
+        footer.setVisibility(open?View.VISIBLE:View.GONE);
+        JSONArray messages=snapshot.optJSONArray("messages");
+        String key=peer+st+item.optString("route")+String.valueOf(messages);
+        if(key.equals(lastRows))return;
+        lastRows=key;content.removeAllViews();content.addView(text(item.optString("route"),12,green));
+        if(st.equals("Incoming")){
+            LinearLayout a=row(content);flex(a,solid("Принять",green,()->send("accept","id",peer)));
+            flex(a,button("Отклонить",()->send("decline","id",peer)));
+        }else if(st.equals("Join"))content.addView(solid("Вступить",green,()->send("join","id",peer)));
+        if(!open&&!peer.startsWith("g-")){TextView id=text(peer,13,ink);id.setTextIsSelectable(true);content.addView(id);}
+        if(messages!=null)for(int i=0;i<messages.length();i++){
+            JSONObject m=messages.optJSONObject(i);boolean own=m.optBoolean("me");
+            LinearLayout r=row(content);r.setGravity(own?Gravity.END:Gravity.START);
+            r.setPadding(own?dp(34):0,dp(4),own?0:dp(34),dp(4));
+            TextView bubble=text((!own&&peer.startsWith("g-")?m.optString("author")+"\n":"")+m.optString("text"),16,ink);
+            fill(bubble,own?mint:0xffffffff,16);bubble.setTextIsSelectable(true);r.addView(bubble,-2,-2);
+        }
+        if(item.optInt("unread")>0)send("read","id",peer);
+        scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+    }
+    void call(JSONObject s){
+        int n=s.optInt("stage");
+        boolean share=s.optBoolean("sharing");
+        boolean show=n==3&&(s.optBoolean("viewing")||share);
+        screen.setVisibility(show?View.VISIBLE:View.GONE);if(!show)screen.setImageDrawable(null);
+        String key=n==0?"":n+s.optString("call")+s.optBoolean("muted")+share+s.optString("peers");
+        if(metrics!=null)metrics.setText(s.optString("stats"));
+        if(key.equals(lastCall))return;
+        lastCall=key;callBar.removeAllViews();metrics=null;
+        if(n==0)return;
+        fill(callBar,pink,18);
+        callBar.addView(text((n==2?"Входящий звонок · ":n==1?"Вызов · ":"В разговоре · ")+s.optString("call"),16,ink));
+        LinearLayout bar=row(callBar);
+        if(n==2)flex(bar,solid("Ответить",green,()->start("answer")));
+        if(n==3){
+            boolean muted=s.optBoolean("muted");
+            flex(bar,button(muted?"Вкл. микр.":"Выкл. микр.",()->send("mute","on",!muted)));
+            flex(bar,button("Звук",()->routes(s.optJSONArray("peers"))));
+            flex(bar,button(share?"Стоп":"Экран",()->{if(share)service("stopCapture");else project();}));
+        }
+        flex(bar,solid(n==2?"Отклонить":"Выйти",berry,()->{if(n==2)send("end");else service("end");}));
+        if(n==3){metrics=text(s.optString("stats"),11,green);callBar.addView(metrics);}
+    }
+    void copy(String s){getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("PeerTalk",s));say("ID скопирован");}
+    void add(){
+        EditText id=input("ID или приглашение PTI2…");
+        new AlertDialog.Builder(this).setTitle("Добавить контакт").setView(id)
+          .setPositiveButton("Добавить",(d,w)->send("add","text",id.getText().toString()))
+          .setNegativeButton("Отмена",null).show();
+    }
+    void group(){
+        LinearLayout panel=box(false);EditText name=input("Название");panel.addView(name);
+        JSONArray rows=snapshot.optJSONArray("rows");Set<String> ids=new LinkedHashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject o=rows.optJSONObject(i);if(!o.optString("status").equals("Friend"))continue;
+            CheckBox b=new CheckBox(this);b.setText(o.optString("name"));panel.addView(b);
+            b.setOnCheckedChangeListener((v,on)->{if(on)ids.add(o.optString("id"));else ids.remove(o.optString("id"));});
+        }
+        ScrollView sv=new ScrollView(this);sv.addView(panel);
+        new AlertDialog.Builder(this).setTitle("Новая группа").setView(sv).setPositiveButton("Создать",
+          (d,w)->send("group","text",name.getText().toString(),"members",new JSONArray(ids))).setNegativeButton("Отмена",null).show();
+    }
+    Spinner choice(LinearLayout p,String[] names,String key){
+        Spinner b=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names);
+        b.setAdapter(a);b.setSelection(snapshot.optInt(key));p.addView(b,-1,dp(50));return b;
+    }
+    void settings(){
+        LinearLayout p=box(false);p.setPadding(dp(16),0,dp(16),0);
+        EditText name=input("Имя");name.setText(snapshot.optString("name"));p.addView(name);
+        Spinner quality=choice(p,new String[]{"Экономия","Стандарт","Высокое","Музыка"},"quality");
+        Spinner echo=choice(p,new String[]{"Эхо · выкл.","Эхо · авто","Эхо · вкл."},"echo");
+        Spinner noise=choice(p,new String[]{"Шум · выкл.","Шум · лёгкое","Шум · стандарт"},"noise");
+        CheckBox gain=new CheckBox(this);gain.setText("Автоусиление");gain.setChecked(snapshot.optBoolean("agc"));p.addView(gain);
+        p.addView(button("Проверить сеть",()->send("retry")));
+        p.addView(button("Сохранить профиль",()->document(true)));
+        p.addView(button("Восстановить из копии",()->document(false)));
+        ScrollView sv=new ScrollView(this);sv.addView(p);
+        new AlertDialog.Builder(this).setTitle("Профиль и голос").setView(sv).setPositiveButton("Сохранить",(d,w)->
+          send("settings","text",name.getText().toString(),"quality",quality.getSelectedItemPosition(),"echo",echo.getSelectedItemPosition(),
+            "noise",noise.getSelectedItemPosition(),"agc",gain.isChecked())).setNegativeButton("Закрыть",null).show();
+    }
+    boolean allowed(String p){return checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED;}
+    void start(String action){
+        pending=action;pendingId=peer;
+        if(!allowed(Manifest.permission.RECORD_AUDIO)){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},20);return;}
+        startForegroundService(new Intent(this,CallService.class).setAction(action).putExtra("id",pendingId));
+    }
+    void service(String action){startService(new Intent(this,CallService.class).setAction(action));}
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] results){
+        super.onRequestPermissionsResult(code,names,results);
+        if(code==20){
+            if(allowed(Manifest.permission.RECORD_AUDIO)&&peer.equals(pendingId))start(pending);else say("Звонок требует разрешения микрофона");
+        }
+    }
+    void routes(JSONArray peers){
+        AudioManager audio=getSystemService(AudioManager.class);
+        LinearLayout p=box(false);
+        if(Build.VERSION.SDK_INT>=31){
+            if(!allowed(Manifest.permission.BLUETOOTH_CONNECT))p.addView(button("Разрешить Bluetooth",()->requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},21)));
+            try{for(AudioDeviceInfo dev:audio.getAvailableCommunicationDevices()){
+                String label=dev.getType()==AudioDeviceInfo.TYPE_BUILTIN_EARPIECE?"Телефон":dev.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER?"Динамик":dev.getProductName().toString();
+                p.addView(button(label,()->{if(!audio.setCommunicationDevice(dev))say("Устройство недоступно");}));
+            }}catch(SecurityException e){say("Проверьте доступ к Bluetooth");}
+        }else{
+            p.addView(button("Динамик",()->{audio.stopBluetoothSco();audio.setBluetoothScoOn(false);audio.setSpeakerphoneOn(true);}));
+            p.addView(button("Телефон или гарнитура",()->{audio.stopBluetoothSco();audio.setBluetoothScoOn(false);audio.setSpeakerphoneOn(false);}));
+            p.addView(button("Bluetooth",()->{audio.setSpeakerphoneOn(false);audio.startBluetoothSco();audio.setBluetoothScoOn(true);}));
+        }
+        if(peers!=null)for(int i=0;i<peers.length();i++){
+            JSONObject o=peers.optJSONObject(i);int gain=o.optInt("volume");
+            TextView label=text(o.optString("name")+" · "+gain+"%",15,ink);p.addView(label);
+            SeekBar b=new SeekBar(this);b.setMax(200);b.setProgress(gain);p.addView(b,-1,dp(48));
+            b.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar v,int n,boolean user){label.setText(o.optString("name")+" · "+n+"%");}
+                public void onStartTrackingTouch(SeekBar v){}
+                public void onStopTrackingTouch(SeekBar v){send("volume","id",o.optString("id"),"volume",v.getProgress());}
+            });
+        }
+        ScrollView sv=new ScrollView(this);sv.addView(p);
+        new AlertDialog.Builder(this).setTitle("Устройства и громкость").setView(sv).setPositiveButton("Готово",null).show();
+    }
+    void project(){
+        CheckBox audio=new CheckBox(this);audio.setText("Передавать разрешённый звук приложений");audio.setEnabled(Build.VERSION.SDK_INT>=29);
+        new AlertDialog.Builder(this).setTitle("Показ участникам звонка").setMessage("Скройте личные данные и уведомления до начала показа.")
+          .setView(audio).setPositiveButton("Выбрать экран",(d,w)->{
+              systemSound=audio.isChecked();
+              startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),40);
+          }).setNegativeButton("Отмена",null).show();
+    }
+    void document(boolean export){
+        Intent d=new Intent(export?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+        d.setType(export?"application/octet-stream":"*/*");
+        if(export)d.putExtra(Intent.EXTRA_TITLE,"PeerTalk.ptbackup");startActivityForResult(d,export?41:42);
+    }
+    @Override protected void onActivityResult(int code,int status,Intent data){
+        super.onActivityResult(code,status,data);
+        if(status!=RESULT_OK||data==null)return;
+        if(code==40){startForegroundService(new Intent(this,CallService.class).setAction("capture").putExtra("token",data).putExtra("sound",systemSound));return;}
+        if((code!=41&&code!=42)||data.getData()==null)return;
+        Uri uri=data.getData();
+        EditText pass=input("Пароль · минимум 12 символов");
+        pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this).setTitle(code==41?"Защитить профиль":"Восстановить профиль")
+          .setMessage("Переносятся ID, имя и аватар. Перед восстановлением закройте PeerTalk на предыдущем устройстве. Используйте ID только на одном устройстве.")
+          .setView(pass).setNegativeButton("Отмена",null).setPositiveButton(code==41?"Экспорт":"Восстановить",(d,w)->{
+              String secret=pass.getText().toString();pass.setText("");
+              App.worker.execute(()->backup(code,uri,secret));
+          }).show();
+    }
+    void backup(int code,Uri uri,String secret){
+        try{
+            if(code==41){
+                JSONObject r=App.run("backup","pass",secret);
+                if(r.has("error")){App.ui.post(()->say(r.optString("error")));return;}
+                try(OutputStream os=getContentResolver().openOutputStream(uri,"wt")){os.write(Base64.decode(r.optString("data"),Base64.DEFAULT));}
+                App.ui.post(()->say("Зашифрованный профиль сохранён"));
+            }else{
+                ByteArrayOutputStream buf=new ByteArrayOutputStream();
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    byte[] b=new byte[4096];int n;
+                    while((n=in.read(b))!=-1){if(buf.size()+n>100000)throw new IOException();buf.write(b,0,n);}
+                }
+                JSONObject r=App.run("restore","pass",secret,"data",Base64.encodeToString(buf.toByteArray(),Base64.NO_WRAP));
+                App.ui.post(()->{
+                    if(r.has("error"))say(r.optString("error"));
+                    else if(visible)new AlertDialog.Builder(this).setMessage("Профиль восстановлен. Закройте приложение и откройте его снова.")
+                        .setCancelable(false).setPositiveButton("Закрыть",(d,w)->{finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());}).show();
+                });
+            }
+        }catch(Exception e){App.ui.post(()->say("Проверьте файл и пароль"));}
+    }
+}

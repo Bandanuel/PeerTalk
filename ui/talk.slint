@@ -17,6 +17,8 @@ export component Talk inherits Window{
     in-out property <image> surface;
     in-out property <image> webcam;
     in-out property <string> message;
+    in-out property <string> metrics;
+    in-out property <bool> details;
     in-out property <bool> choosing;
     in-out property <[string]> sources;
     in-out property <int> target;
@@ -40,8 +42,10 @@ export component Talk inherits Window{
             Image{source:@image-url("logo.svg");width:30px;}
             Label{text:root.heading;font-size:16px;font-weight:600;horizontal-stretch:1;}
             if root.presenting:Label{text:"● Идёт показ";color:#ba3554;font-weight:600;}
+            if root.stage==3:Button{title:root.narrow?"i":"Связь";flat:!root.details;clicked=>{root.details=!root.details;}}
             Button{title:"Свернуть";flat:true;clicked=>{root.action("hide","",0);}}
         }
+        if root.details && !root.full && root.stage==3:Label{text:root.metrics;wrap:word-wrap;font-size:12px;color:#416438;}
         if root.message!="" && !root.full:Label{text:root.message;color:#aa354c;height:21px;}
         if root.viewing || root.presenting || root.choosing || (root.video && root.webcam.width>0):Rectangle{
             vertical-stretch:3;min-height:60px;border-radius:8px;background:#233124;clip:true;

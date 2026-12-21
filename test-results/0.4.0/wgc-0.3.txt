@@ -1,0 +1,20 @@
+idle {"WS": 39.24, "PrivateWS": 10.0, "PrivateBytes": 11.82, "PeakWS": 39.71, "threads": 15, "handles": 350, "modules": 58, "GPUshared": null, "GPUdedicated": null, "cpu_s": 0.421875}
+voice {"WS": 42.83, "PrivateWS": 12.82, "PrivateBytes": 14.77, "PeakWS": 42.83, "threads": 16, "handles": 353, "modules": 58, "GPUshared": null, "GPUdedicated": null, "cpu_s": 0.5, "surface": 0}
+active-1 {"WS": 77.38, "PrivateWS": 27.2, "PrivateBytes": 68.07, "PeakWS": 81.48, "threads": 28, "handles": 520, "modules": 82, "GPUshared": 3.66, "GPUdedicated": 16.465, "cpu_s": 0.75, "surface": 996}
+stopped-1 {"WS": 58.8, "PrivateWS": 18.43, "PrivateBytes": 33.37, "PeakWS": 81.48, "threads": 17, "handles": 396, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 3.0, "cpu_s": 0.796875, "surface": 0}
+stopped-2 {"WS": 60.34, "PrivateWS": 19.95, "PrivateBytes": 34.7, "PeakWS": 82.95, "threads": 17, "handles": 398, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 6.0, "cpu_s": 1.140625, "surface": 0}
+stopped-5 {"WS": 61.75, "PrivateWS": 21.36, "PrivateBytes": 35.16, "PeakWS": 84.2, "threads": 17, "handles": 404, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 15.0, "cpu_s": 1.9375, "surface": 0}
+stopped-10 {"WS": 63.07, "PrivateWS": 22.68, "PrivateBytes": 36.28, "PeakWS": 85.43, "threads": 17, "handles": 414, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 30.0, "cpu_s": 3.046875, "surface": 0}
+stopped-15 {"WS": 63.08, "PrivateWS": 22.69, "PrivateBytes": 37.23, "PeakWS": 86.24, "threads": 17, "handles": 422, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 45.0, "cpu_s": 4.328125, "surface": 0}
+stopped-20 {"WS": 63.57, "PrivateWS": 23.22, "PrivateBytes": 37.19, "PeakWS": 87.11, "threads": 17, "handles": 431, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 60.0, "cpu_s": 5.59375, "surface": 0}
+active-25 {"WS": 83.47, "PrivateWS": 33.12, "PrivateBytes": 73.3, "PeakWS": 87.66, "threads": 30, "handles": 564, "modules": 82, "GPUshared": 3.66, "GPUdedicated": 85.461, "cpu_s": 6.734375, "surface": 996}
+stopped-25 {"WS": 63.56, "PrivateWS": 23.16, "PrivateBytes": 36.72, "PeakWS": 87.66, "threads": 17, "handles": 441, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 75.0, "cpu_s": 6.78125, "surface": 0}
+stopped-30 {"WS": 64.06, "PrivateWS": 23.66, "PrivateBytes": 37.39, "PeakWS": 87.66, "threads": 17, "handles": 451, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 90.0, "cpu_s": 7.953125, "surface": 0}
+stopped-35 {"WS": 64.36, "PrivateWS": 23.96, "PrivateBytes": 37.29, "PeakWS": 88.57, "threads": 17, "handles": 461, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 105.0, "cpu_s": 9.03125, "surface": 0}
+stopped-40 {"WS": 64.33, "PrivateWS": 23.93, "PrivateBytes": 38.46, "PeakWS": 88.88, "threads": 17, "handles": 473, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 120.0, "cpu_s": 10.09375, "surface": 0}
+stopped-45 {"WS": 63.65, "PrivateWS": 23.24, "PrivateBytes": 37.93, "PeakWS": 88.88, "threads": 17, "handles": 483, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 135.0, "cpu_s": 11.359375, "surface": 0}
+active-50 {"WS": 84.64, "PrivateWS": 34.29, "PrivateBytes": 75.27, "PeakWS": 88.88, "threads": 30, "handles": 617, "modules": 82, "GPUshared": 3.66, "GPUdedicated": 160.461, "cpu_s": 12.40625, "surface": 996}
+stopped-50 {"WS": 64.93, "PrivateWS": 24.52, "PrivateBytes": 38.84, "PeakWS": 88.88, "threads": 17, "handles": 494, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 150.0, "cpu_s": 12.46875, "surface": 0}
+end {"WS": 62.54, "PrivateWS": 22.1, "PrivateBytes": 36.14, "PeakWS": 88.88, "threads": 16, "handles": 490, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 150.0, "cpu_s": 12.484375}
+end+15 {"WS": 57.43, "PrivateWS": 17.02, "PrivateBytes": 23.12, "PeakWS": 88.88, "threads": 15, "handles": 488, "modules": 77, "GPUshared": 0.0, "GPUdedicated": 150.0, "cpu_s": 12.5}
+PASS 50 WGC start, preview, remote frame, stop and release checks

@@ -30,7 +30,8 @@ impl Ui {
         u.set_quality(o.quality.into());
         u.set_auto_vad(o.auto);
         u.set_agc(o.agc);
-        u.set_suppress(o.suppress);
+        u.set_noise(if o.suppress { o.noise as i32 } else { 0 });
+        u.set_echo(o.echo as i32);
         u.set_push(o.push);
         u.set_master(o.master.into());
         u.set_gain(o.gain.into());
@@ -67,10 +68,12 @@ impl Ui {
         } else {
             o.input = device(u.get_devices_in(), u.get_input_idx());
             o.output = device(u.get_devices_out(), u.get_output_idx());
-            o.quality = u.get_quality().clamp(0, 2) as u8;
+            o.quality = u.get_quality().clamp(0, 3) as u8;
             o.auto = u.get_auto_vad();
             o.agc = u.get_agc();
-            o.suppress = u.get_suppress();
+            o.echo = u.get_echo().clamp(0, 2) as u8;
+            o.noise = u.get_noise().clamp(0, 2) as u8;
+            o.suppress = o.noise > 0;
             o.push = u.get_push();
             o.master = u.get_master().round() as u16;
             o.gain = u.get_gain().round() as u16;
@@ -332,22 +335,35 @@ impl Ui {
         };
         if self.talk.borrow().is_none() {
             let t = Talk::new()?;
+            #[cfg(target_os = "linux")]
+            {
+                use slint::winit_030::{EventResult, WinitWindowAccessor};
+                let mut keys = keys::Keys::default();
+                let core = c.clone();
+                t.window().on_winit_window_event(move |_, event| {
+                    if keys.handle(&core, event) {
+                        EventResult::PreventDefault
+                    } else {
+                        EventResult::Propagate
+                    }
+                });
+            }
             let weak = Rc::downgrade(self);
             let window = t.as_weak();
             t.on_action(move |key, id, v| {
-                if let (Some(a), Some(t)) = (weak.upgrade(), window.upgrade()) {
-                    if let Err(e) = a.control(&t, &key, &id, v) {
-                        t.set_message(e.to_string().into())
-                    }
+                if let (Some(a), Some(t)) = (weak.upgrade(), window.upgrade())
+                    && let Err(e) = a.control(&t, &key, &id, v)
+                {
+                    t.set_message(e.to_string().into())
                 }
             });
             let weak = Rc::downgrade(self);
             let window = t.as_weak();
             t.window().on_close_requested(move || {
-                if let (Some(a), Some(t)) = (weak.upgrade(), window.upgrade()) {
-                    if t.get_choosing() {
-                        let _ = a.control(&t, "stop", "", 0);
-                    }
+                if let (Some(a), Some(t)) = (weak.upgrade(), window.upgrade())
+                    && t.get_choosing()
+                {
+                    let _ = a.control(&t, "stop", "", 0);
                 }
                 slint::CloseRequestResponse::HideWindow
             });
@@ -395,6 +411,9 @@ impl Ui {
             return Ok(());
         }
         self.last_cards.set(Some(Instant::now()));
+        if t.get_details() {
+            t.set_metrics(s.diagnostics(c).into())
+        }
         let peers = s.peers();
         let db = c.db();
         let me = display(db.id());
@@ -464,8 +483,8 @@ impl Ui {
             if let Ok(data) = BASE64.decode(photo.as_bytes())
                 && data.len() == 12288
             {
-                for i in 0..3 {
-                    rgb[i] = 192
+                for (i, channel) in rgb.iter_mut().enumerate() {
+                    *channel = 192
                         + (data
                             .iter()
                             .skip(i)

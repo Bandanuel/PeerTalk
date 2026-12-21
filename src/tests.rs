@@ -285,7 +285,14 @@ fn signed_packages() -> Result<()> {
     );
     let dir = std::env::temp_dir().join(uid());
     std::fs::create_dir(&dir)?;
-    for name in ["PeerTalk.exe", "PeerTalk-Setup.exe", "PeerTalk-Source.zip"] {
+    for name in [
+        "PeerTalk.exe",
+        "PeerTalk-Setup.exe",
+        "PeerTalk-Source.zip",
+        "PeerTalk-x86_64.AppImage",
+        "peertalk_0.4.0_amd64.deb",
+        "PeerTalk-ARM64-test.apk",
+    ] {
         let binary = source.join(name);
         crate::verify_package(&binary)?;
         let altered = dir.join(name);

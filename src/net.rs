@@ -59,6 +59,7 @@ pub enum Event {
     Error(String),
     Network(String),
 }
+type Transfer = (String, u64, Arc<Notify>);
 pub struct Core {
     db: Mutex<Db>,
     pub links: Mutex<HashMap<String, Link>>,
@@ -67,10 +68,11 @@ pub struct Core {
     pub routing: Routing,
     pub mode: Profile,
     tcp: Mutex<HashMap<String, tcp::Live>>,
-    transfers: Mutex<HashMap<String, (String, u64, Arc<Notify>)>>,
+    transfers: Mutex<HashMap<String, Transfer>>,
     diag: PathBuf,
     logs: Mutex<()>,
-    connecting: Mutex<HashSet<String>>,
+    connecting: Mutex<HashMap<String, String>>,
+    generation: tokio::sync::watch::Sender<()>,
     pub presence: Notify,
     pub sound: Audio,
     pub emit: Box<dyn Fn(Event) + Send + Sync>,
@@ -95,6 +97,7 @@ impl Core {
             links: Default::default(),
             dial: Notify::new(),
             connecting: Default::default(),
+            generation: tokio::sync::watch::channel(()).0,
             sound: Audio::default(),
             routes: Default::default(),
             network: Mutex::new("Запуск сети…".into()),
@@ -113,8 +116,13 @@ impl Core {
     pub async fn wait_retry(&self) {
         tokio::select! {_=sleep(Duration::from_secs(20))=>(),_=self.retry.notified()=>()}
     }
-    pub fn retry(&self) {
+    pub fn refresh_routes(&self) {
         self.routing.reset();
+        self.generation.send_replace(());
+        self.dial.notify_one();
+    }
+    pub fn retry(&self) {
+        self.refresh_routes();
         self.retry.notify_one();
         self.dial.notify_one();
     }
@@ -603,12 +611,14 @@ async fn transmit(
     };
     send(s, &env).await?;
     let mut reply = recv::<Reply>(r).await?;
-    if let Some(e) = &e {
-        if matches!(reply, Reply::Ready) && e.own && !e.body.file.is_empty() {
-            transfer(c, id, e, s).await?;
-            s.flush().await?;
-            reply = recv(r).await?;
-        }
+    if let Some(e) = &e
+        && matches!(reply, Reply::Ready)
+        && e.own
+        && !e.body.file.is_empty()
+    {
+        transfer(c, id, e, s).await?;
+        s.flush().await?;
+        reply = recv(r).await?;
     }
     ensure!(matches!(reply, Reply::Ok), "Нет подтверждения");
     if let Some(e) = e {
@@ -699,11 +709,11 @@ async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) ->
                 })
                 .await??;
             }
-            if e.is_none() {
-                if let Some(link) = c.online(id) {
-                    let grants = link.grants.lock().unwrap().clone();
-                    e = c.db().next_room(id, &grants)?;
-                }
+            if e.is_none()
+                && let Some(link) = c.online(id)
+            {
+                let grants = link.grants.lock().unwrap().clone();
+                e = c.db().next_room(id, &grants)?;
             }
         }
         if e.is_none() {
@@ -797,12 +807,13 @@ async fn send_file(
         left -= n;
         let pct = 100 - (left * 100 / e.body.size);
         let mut transfers = c.transfers.lock().unwrap();
-        if let Some(t) = transfers.get_mut(id) {
-            if t.0 == e.body.uid && pct >= t.1 + 10 {
-                t.1 = pct;
-                drop(transfers);
-                c.changed();
-            }
+        if let Some(t) = transfers.get_mut(id)
+            && t.0 == e.body.uid
+            && pct >= t.1 + 10
+        {
+            t.1 = pct;
+            drop(transfers);
+            c.changed();
         }
     }
     Ok(())
@@ -905,11 +916,11 @@ async fn process(
     let busy = !matches!(env.data, Packet::Ping);
     match env.data {
         Packet::Presence(dnd) => {
-            if let Some(link) = c.links.lock().unwrap().get_mut(id) {
-                if link.dnd != dnd {
-                    link.dnd = dnd;
-                    c.changed();
-                }
+            if let Some(link) = c.links.lock().unwrap().get_mut(id)
+                && link.dnd != dnd
+            {
+                link.dnd = dnd;
+                c.changed();
             }
         }
         Packet::Roster(ad) => {

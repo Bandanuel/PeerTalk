@@ -1,19 +1,23 @@
 #![windows_subsystem = "windows"]
+include!("core_modules.rs");
 mod conversation;
-mod db;
+#[cfg(windows)]
 mod keys;
-mod net;
-mod screen;
-mod sound;
+#[cfg(target_os = "linux")]
+#[path = "platform/linux_keys.rs"]
+mod keys;
 use slint::Model;
-mod vault;
-mod video;
+#[cfg(windows)]
+mod win;
+#[cfg(target_os = "linux")]
+#[path = "platform/linux.rs"]
 mod win;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local};
 use data_encoding::BASE64;
 use db::*;
 use net::*;
+#[cfg(windows)]
 use rfd::{FileDialog, MessageDialog};
 use slint::{
     ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
@@ -28,6 +32,8 @@ use std::{
     time::{Duration, Instant},
 };
 use vault::*;
+#[cfg(target_os = "linux")]
+use win::FileDialog;
 slint::include_modules!();
 slint::slint! {
  #[edition = "1.19"]
@@ -86,11 +92,11 @@ fn preview(db: &Db, e: &Entry) -> Image {
     if e.body.size <= 3 * 1024 * 1024 && [".png", ".jpg", ".jpeg"].iter().any(|x| ext.ends_with(x))
     {
         let mut data = Vec::new();
-        if db.extract(e, &mut data).is_ok() {
-            if let Ok(img) = picture(&data) {
-                let img = img.thumbnail(320, 240).into_rgb8();
-                return pixels(&img, img.width(), img.height());
-            }
+        if db.extract(e, &mut data).is_ok()
+            && let Ok(img) = picture(&data)
+        {
+            let img = img.thumbnail(320, 240).into_rgb8();
+            return pixels(&img, img.width(), img.height());
         }
     }
     Image::default()
@@ -170,12 +176,28 @@ fn show_error(u: &Main, text: &str) {
     }
 }
 fn message(s: &str) {
+    #[cfg(target_os = "linux")]
+    win::message(s);
+    #[cfg(windows)]
     MessageDialog::new()
         .set_title("PeerTalk")
         .set_description(s)
         .show();
 }
 fn copy(text: &str) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        thread_local! {static CLIP:RefCell<Option<arboard::Clipboard>>=const{RefCell::new(None)};}
+        CLIP.with(|state| -> Result<()> {
+            let mut cb = state.borrow_mut();
+            if cb.is_none() {
+                *cb = Some(arboard::Clipboard::new()?);
+            }
+            cb.as_mut().unwrap().set_text(text.to_owned())?;
+            Ok(())
+        })?;
+    }
+    #[cfg(windows)]
     arboard::Clipboard::new()
         .and_then(|mut cb| cb.set_text(text.to_owned()))
         .context("Буфер обмена занят. Попробуйте скопировать ещё раз.")?;
@@ -186,10 +208,10 @@ fn note(ui: &Main, text: impl Into<SharedString>) {
     ui.set_note(text.clone());
     let weak = ui.as_weak();
     Timer::single_shot(Duration::from_secs(4), move || {
-        if let Some(u) = weak.upgrade() {
-            if u.get_note() == text {
-                u.set_note("".into())
-            }
+        if let Some(u) = weak.upgrade()
+            && u.get_note() == text
+        {
+            u.set_note("".into())
         }
     });
 }
@@ -199,18 +221,25 @@ fn restore(ui: &Main) {
     ui.invoke_refresh()
 }
 fn base() -> Result<PathBuf> {
-    let exe = env::current_exe()?;
-    let dir = exe.parent().context("Путь запуска")?;
     if let Some(path) = env::args_os().skip_while(|x| x != "--profile").nth(1) {
         return Ok(PathBuf::from(path));
     }
-    if dir.join("installed.ini").exists() {
-        Ok(
-            PathBuf::from(env::var_os("LOCALAPPDATA").context("LOCALAPPDATA")?)
-                .join("PeerTalkData"),
-        )
-    } else {
-        Ok(dir.join("PeerTalkData"))
+    #[cfg(target_os = "linux")]
+    {
+        win::data()
+    }
+    #[cfg(windows)]
+    {
+        let exe = env::current_exe()?;
+        let dir = exe.parent().context("Путь запуска")?;
+        if dir.join("installed.ini").exists() {
+            Ok(
+                PathBuf::from(env::var_os("LOCALAPPDATA").context("LOCALAPPDATA")?)
+                    .join("PeerTalkData"),
+            )
+        } else {
+            Ok(dir.join("PeerTalkData"))
+        }
     }
 }
 fn profile_dir(root: &Path) -> Result<PathBuf> {
@@ -246,6 +275,7 @@ struct Ui {
     last_line: RefCell<String>,
     pending_read: Timer,
     toast: Toast,
+    #[cfg(windows)]
     toast_timer: Timer,
     alert_time: Cell<Option<Instant>>,
     photos: RefCell<std::collections::HashMap<String, Image>>,
@@ -449,10 +479,12 @@ impl Ui {
             {
                 continue;
             }
-            if status == 2 && sub != "Печатает…" && sub != "Не беспокоить" {
-                if let Some(e) = db.history(id, 1, "")?.first() {
-                    b.sub = short(&e.body.summary(), 36).into()
-                }
+            if status == 2
+                && sub != "Печатает…"
+                && sub != "Не беспокоить"
+                && let Some(e) = db.history(id, 1, "")?.first()
+            {
+                b.sub = short(&e.body.summary(), 36).into()
             }
             peers.push(b);
         }
@@ -667,17 +699,15 @@ impl Ui {
             let w = u.as_weak();
             self.pending_read
                 .start(TimerMode::Repeated, Duration::from_millis(900), move || {
-                    if win::active() {
-                        if let Some(ui) = w.upgrade() {
-                            if ui.get_panel().is_empty()
-                                && ui.get_pinned()
-                                && !ui.get_searching()
-                                && !ui.window().is_minimized()
-                                && ui.window().is_visible()
-                            {
-                                ui.invoke_refresh()
-                            }
-                        }
+                    if win::active()
+                        && let Some(ui) = w.upgrade()
+                        && ui.get_panel().is_empty()
+                        && ui.get_pinned()
+                        && !ui.get_searching()
+                        && !ui.window().is_minimized()
+                        && ui.window().is_visible()
+                    {
+                        ui.invoke_refresh()
                     }
                 });
         } else if !wait_for_focus {
@@ -709,24 +739,29 @@ impl Ui {
             }
         }
         if p.notifications && !win::active() {
-            self.toast.set_text(text);
-            let w = self.toast.window();
-            unsafe {
-                use windows_sys::Win32::UI::WindowsAndMessaging::*;
-                let scale = w.scale_factor();
-                w.set_position(slint::PhysicalPosition::new(
-                    GetSystemMetrics(SM_CXSCREEN) - (328. * scale) as i32,
-                    GetSystemMetrics(SM_CYSCREEN) - (161. * scale) as i32,
-                ));
+            #[cfg(target_os = "linux")]
+            win::notify(&text);
+            #[cfg(windows)]
+            {
+                self.toast.set_text(text);
+                let w = self.toast.window();
+                unsafe {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+                    let scale = w.scale_factor();
+                    w.set_position(slint::PhysicalPosition::new(
+                        GetSystemMetrics(SM_CXSCREEN) - (328. * scale) as i32,
+                        GetSystemMetrics(SM_CYSCREEN) - (161. * scale) as i32,
+                    ));
+                }
+                let _ = self.toast.show();
+                let weak = self.toast.as_weak();
+                self.toast_timer
+                    .start(TimerMode::SingleShot, Duration::from_secs(4), move || {
+                        if let Some(t) = weak.upgrade() {
+                            let _ = t.hide();
+                        }
+                    });
             }
-            let _ = self.toast.show();
-            let weak = self.toast.as_weak();
-            self.toast_timer
-                .start(TimerMode::SingleShot, Duration::from_secs(4), move || {
-                    if let Some(t) = weak.upgrade() {
-                        let _ = t.hide();
-                    }
-                });
         }
     }
     fn reset(&self) {
@@ -950,7 +985,7 @@ impl Ui {
             "join"=>{c.db().room_action(&id,"join","")?;c.wake(&id);close();self.refresh()?;}
             "leave"=>self.ask("leave","Выйти из группы","Новые сообщения больше не поступят. Вернуться по прежнему приглашению нельзя. Локальные копии у других участников сохранятся."),
             "pin"|"quiet"=>{let mut db=c.db();let mut p=db.profile.clone();let f=p.prefs.entry(id).or_default();
-                if key=="pin"{f.pinned=!f.pinned}else{f.quiet=!f.quiet}
+                if key=="pin"{f.pinned = !f.pinned}else{f.quiet = !f.quiet}
                 db.configure(p)?;drop(db);self.refresh()?;}
             "dismiss"=>{c.sound.test.store(false,std::sync::atomic::Ordering::Relaxed);self.pending_drop.borrow_mut().take();self.pending_backup.lock().unwrap().take();self.clipboard_image.borrow_mut().take();self.confirm_action.borrow_mut().take();self.composer_focus();}
             "confirm" if u.get_panel()=="confirm"=>{
@@ -978,7 +1013,7 @@ impl Ui {
             "cancel-request"=>c.update(&id,Status::Cancelled)?,
             "remove"=>self.ask("remove","Удалить контакт","Убрать контакт из списка? История останется на этом компьютере. Для общения понадобится новое согласие."),
             "verify-package"=>{
-                if let Some(path)=FileDialog::new().add_filter("PeerTalk",&["exe","zip"]).pick_file(){
+                if let Some(path)=FileDialog::new().add_filter("PeerTalk",&["exe","zip","AppImage","deb","apk"]).pick_file(){
                     let weak=u.as_weak();u.set_busy("Проверяем подпись…".into());u.set_problem("".into());
                     tokio::task::spawn_blocking(move||{
                         let result=verify_package(&path);
@@ -1372,6 +1407,7 @@ fn run() -> Result<()> {
         last_line: Default::default(),
         pending_read: Timer::default(),
         toast: Toast::new()?,
+        #[cfg(windows)]
         toast_timer: Default::default(),
         alert_time: Default::default(),
         photos: Default::default(),
@@ -1454,7 +1490,13 @@ fn run() -> Result<()> {
         }
     });
     let tray = Tray::new()?;
-    tray.show()?;
+    #[cfg(windows)]
+    let tray_available = {
+        tray.show()?;
+        true
+    };
+    #[cfg(target_os = "linux")]
+    let tray_available = win::has_tray() && tray.show().is_ok();
     let w = u.as_weak();
     tray.on_restore(move || {
         if let Some(u) = w.upgrade() {
@@ -1469,7 +1511,7 @@ fn run() -> Result<()> {
         c.sound
             .test
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        if !c.db().profile.tray {
+        if !tray_available || !c.db().profile.tray {
             let _ = slint::quit_event_loop();
         }
         slint::CloseRequestResponse::HideWindow
@@ -1528,6 +1570,7 @@ fn run() -> Result<()> {
     let media_timer = Rc::new(Timer::default());
     let timer = Rc::downgrade(&media_timer);
     let a = app.clone();
+    #[cfg(windows)]
     let mut hotkeys = keys::Keys::start(core.clone())?;
     let mut fast = false;
     media_timer.start(TimerMode::Repeated, Duration::from_millis(300), move || {
@@ -1539,8 +1582,11 @@ fn run() -> Result<()> {
                 timer.set_interval(Duration::from_millis(if active { 32 } else { 300 }));
             }
         }
-        let o = a.core.db().profile.audio.clone();
-        hotkeys.tick(&a.core, &o, stage);
+        #[cfg(windows)]
+        {
+            let db = a.core.db();
+            hotkeys.tick(&a.core, &db.profile.audio, stage);
+        }
         if active {
             a.report(a.tick());
         }
@@ -1548,7 +1594,13 @@ fn run() -> Result<()> {
     {
         use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
         let a = app.clone();
+        #[cfg(target_os = "linux")]
+        let mut hotkeys = keys::Keys::default();
         u.window().on_winit_window_event(move |_, event| {
+            #[cfg(target_os = "linux")]
+            if hotkeys.handle(&a.core, event) {
+                return EventResult::PreventDefault;
+            }
             let u = a.window();
             match event {
                 WindowEvent::HoveredFile(_) => {
@@ -1593,6 +1645,13 @@ fn run() -> Result<()> {
     Ok(())
 }
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--wgc-pipe")) {
+        if screen::child().is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
     if let Err(e) = run() {
         message(&format!(
             "Не удалось запустить PeerTalk.\n{}",

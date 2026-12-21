@@ -200,10 +200,12 @@ impl Db {
             if !self.room_access(id, peer) {
                 continue;
             }
-            for e in self.query(id, "own=1 AND state=0 ORDER BY rowid", 256, "")? {
-                if e.body.targets.iter().any(|k| k == peer) {
-                    return Ok(Some(e));
-                }
+            let mut pending =
+                self.query_match(id, "own=1 AND state=0 ORDER BY rowid", 1, "", |b| {
+                    b.targets.iter().any(|k| k == peer)
+                })?;
+            if let Some(e) = pending.pop() {
+                return Ok(Some(e));
             }
         }
         Ok(None)

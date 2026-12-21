@@ -147,6 +147,11 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
             old.stop.notify_one();
         }
     }
+    // Preserve the authenticated TCP session until QUIC actually succeeds.
+    if outbound {
+        c.connecting.lock().unwrap().remove(&id);
+    }
+    c.dial.notify_one();
     c.changed();
     // One request and one response per turn. Both sides get a bounded slot
     // even when one sender has a long offline queue.

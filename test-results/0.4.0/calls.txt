@@ -1,0 +1,74 @@
+running 26 tests
+test net::routes::tests::direct_publication_filter ... ok
+test net::routes::tests::retry_is_bounded ... ok
+test net::routes::tests::retry_after_network_change_clears_backoff ... ok
+test keys::conflicts ... ok
+test sound::mixer::acoustic_tests::legacy_settings ... ok
+test sound::mixer::acoustic_tests::recorded_speech ... ignored, requires PT_RECORDINGS
+test sound::mixer::acoustic_tests::headset_and_music ... ok
+test tests::camera_codec ... ok
+test sound::tests::opus_roundtrip ... ok
+test tests::network_reporting ... ok
+test tests::external_id_round_trip ... ok
+test sound::mixer::acoustic_tests::both_directions_with_legacy_opus ... ok
+test tests::signed_packages ... ignored, requires a signed release directory in PT_SIGNED_TEST_DIR
+test tests::signed_route_integrity ... ok
+test sound::mixer::acoustic_tests::reordered_packets_and_short_bursts ... ok
+noise false: 60s PCM in 25.7861ms, state 76 B
+payload 59500 bytes, captured 81596 bytes
+noise true: 60s PCM in 87.0815ms, state 76 B
+test sound::mixer::checks::dsp_and_loss ... ok
+AEC 11s elapsed 175.5356ms, simulated delayed echo reduction 46.58 dB
+test sound::mixer::acoustic_tests::echo_tail_and_latency ... ok
+test sound::mixer::acoustic_tests::resample_and_drift ... ok
+test tests::receipt_isolation ... ok
+test tests::contact_and_queue_lifecycle ... ok
+test net::sync::checks::lost_message_receipt_replay ... ok
+test net::sync::checks::crossed_requests_cancel_reordered_and_block ... ok
+test tests::wire ... ok
+test net::sync::checks::durable_decision_drop_final_ack_restart ... ok
+test tests::remember_and_forget ... ok
+OK 8 authenticated endpoints, 28 bidirectional paths
+OK owner invitations
+OK mutual opt-in
+OK group fanout and ACK
+OK group read isolated from all private queues
+OK group edit
+OK group attachment
+OK group attachment delivered
+OK leave propagated
+OK remaining members
+OK ringing
+OK every participant receives
+mesh 2 ready 599.1257ms synthetic PCM
+OK decoded PCM
+first local voice frame capture-buffer to receiver mixer 70.5666ms
+OK incomplete video header does not interrupt voice
+OK call recovered after QUIC drop
+OK ringing
+OK every participant receives
+mesh 3 ready 600.3791ms synthetic PCM
+OK creator left
+OK media continues without creator
+OK ringing
+OK every participant receives
+mesh 4 ready 599.7708ms synthetic PCM
+OK creator left
+OK media continues without creator
+OK ringing
+OK every participant receives
+mesh 8 ready 681.9994ms synthetic PCM
+8-way received 941871 payload bytes over 20 seconds
+OK creator left
+OK media continues without creator
+OK simultaneous call converged
+OK crossed call answered
+OK add during conversation
+OK guest joined all peers
+OK guest left, original pair retained
+OK ring for decline
+OK decline propagated
+OK blocking the last participant ends the local call
+test mesh_tests::conference ... ok
+
+test result: ok. 24 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 39.02s

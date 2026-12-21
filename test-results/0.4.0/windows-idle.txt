@@ -1,0 +1,2 @@
+{"version":"0.4.0","mode":"window","WS":38.57,"PrivateWS":9.67,"PrivateBytes":11.36,"Peak":38.96,"CPU_pct_one_core":0.0,"exe_image":10.81,"exe_shareable":10.76,"dll_image":17.42,"dll_shareable":16.12}
+{"version":"0.4.0","mode":"tray","WS":38.16,"PrivateWS":9.28,"PrivateBytes":10.98,"Peak":38.96,"CPU_pct_one_core":0.16,"exe_image":10.81,"exe_shareable":10.76,"dll_image":17.42,"dll_shareable":16.12}

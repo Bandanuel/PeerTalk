@@ -1,0 +1,16 @@
+running 1 test
+recorded female/clean encoded bytes 176309 clips 0
+recorded female/loss encoded bytes 139798 clips 0
+recorded female/noise encoded bytes 193876 clips 0
+recorded female/echo encoded bytes 187558 clips 0
+recorded male/clean encoded bytes 242504 clips 0
+recorded male/loss encoded bytes 195794 clips 0
+recorded male/noise encoded bytes 270167 clips 0
+recorded male/echo encoded bytes 251481 clips 0
+recorded music/clean encoded bytes 301150 clips 0
+recorded music/loss encoded bytes 241070 clips 0
+recorded music/noise encoded bytes 300921 clips 0
+recorded music/echo encoded bytes 301102 clips 0
+test sound::mixer::acoustic_tests::recorded_speech ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 6.18s

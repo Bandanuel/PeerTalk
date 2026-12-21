@@ -232,7 +232,7 @@ impl Db {
         let keys = Keys::load(dir)?;
         let sql = Connection::open(dir.join("peertalk.db"))?;
         sql.execute_batch(
-            "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;
+            "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-768;
    CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, data BLOB NOT NULL);",
         )?;
         let mut rooms = BTreeMap::new();
@@ -271,6 +271,7 @@ impl Db {
         // encrypted, as yet undelivered outbox in the same SQLite transaction.
         sql.execute_batch("BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS msgs(peer TEXT,uid TEXT,own INTEGER,stamp INTEGER,rev INTEGER,state INTEGER,token TEXT,data BLOB,UNIQUE(peer,uid,own));
+            CREATE INDEX IF NOT EXISTS timeline ON msgs(peer);
             CREATE INDEX IF NOT EXISTS msgidx ON msgs(peer,own,state);
             CREATE TABLE IF NOT EXISTS spool AS SELECT * FROM main.msgs WHERE 0;
             CREATE UNIQUE INDEX IF NOT EXISTS spool_key ON spool(peer,uid,own);")?;
@@ -278,6 +279,7 @@ impl Db {
             sql.execute_batch("INSERT OR REPLACE INTO spool SELECT * FROM main.msgs WHERE own=1 AND state=0;
                 DELETE FROM main.msgs WHERE own=1 AND state=0;
                 CREATE TEMP TABLE msgs(peer TEXT,uid TEXT,own INTEGER,stamp INTEGER,rev INTEGER,state INTEGER,token TEXT,data BLOB,UNIQUE(peer,uid,own));
+                CREATE INDEX temp.timeline ON msgs(peer);
                 CREATE INDEX temp.session_idx ON msgs(peer,own,state);
                 INSERT INTO temp.msgs SELECT * FROM spool;
                 CREATE TEMP TRIGGER unsent_insert AFTER INSERT ON temp.msgs WHEN NEW.own=1 AND NEW.state=0 BEGIN
@@ -414,11 +416,10 @@ impl Db {
         Ok(id)
     }
     pub fn count(&self, id: &str, own: bool, state: u8) -> Result<usize> {
-        Ok(self.sql.query_row(
-            "SELECT count(*) FROM msgs WHERE peer=? AND own=? AND state=?",
-            params![id, own, state],
-            |r| r.get::<_, i64>(0),
-        )? as usize)
+        Ok(self
+            .sql
+            .prepare_cached("SELECT count(*) FROM msgs WHERE peer=? AND own=? AND state=?")?
+            .query_row(params![id, own, state], |r| r.get::<_, i64>(0))? as usize)
     }
     pub fn query(
         &self,
@@ -427,7 +428,17 @@ impl Db {
         limit: usize,
         needle: &str,
     ) -> Result<Vec<Entry>> {
-        let mut s = self.sql.prepare(&format!(
+        self.query_match(id, condition, limit, needle, |_| true)
+    }
+    fn query_match(
+        &self,
+        id: &str,
+        condition: &str,
+        limit: usize,
+        needle: &str,
+        accept: impl Fn(&Body) -> bool,
+    ) -> Result<Vec<Entry>> {
+        let mut s = self.sql.prepare_cached(&format!(
             "SELECT uid,own,stamp,rev,state,token,data FROM msgs WHERE peer=? AND {condition}"
         ))?;
         let mut rows = s.query([id])?;
@@ -440,7 +451,9 @@ impl Db {
             let aad = format!("{id}:{own}:{uid}:{rev}");
             let body: Body =
                 serde_json::from_slice(&open(&self.keys.key, &aad, &row.get::<_, Vec<u8>>(6)?)?)?;
-            if needle.is_empty() || body.summary().to_lowercase().contains(&needle) {
+            if accept(&body)
+                && (needle.is_empty() || body.summary().to_lowercase().contains(&needle))
+            {
                 res.push(Entry {
                     body,
                     own,
@@ -546,10 +559,10 @@ impl Db {
             clock
         };
         self.sql.execute("INSERT INTO msgs VALUES(?,?,?,?,?,0,?,?) ON CONFLICT(peer,uid,own) DO UPDATE SET data=excluded.data,state=0,rev=excluded.rev,token=excluded.token",params![id,b.uid,own,now,b.rev,token,data])?;
-        if let Some(e) = old {
-            if !e.token.is_empty() {
-                let _ = fs::remove_file(self.file(&e.token));
-            }
+        if let Some(e) = old
+            && !e.token.is_empty()
+        {
+            let _ = fs::remove_file(self.file(&e.token));
         }
         Ok(true)
     }
@@ -665,16 +678,14 @@ impl Db {
 }
 impl Drop for Db {
     fn drop(&mut self) {
-        if self.volatile {
-            if let Ok(mut stmt) = self
+        if self.volatile
+            && let Ok(mut stmt) = self
                 .sql
                 .prepare("SELECT token FROM temp.msgs WHERE token!='' AND (own=0 OR state>0)")
-            {
-                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                    for token in rows.flatten().filter(|t| valid_uid(t)) {
-                        let _ = fs::remove_file(self.file(&token));
-                    }
-                }
+            && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0))
+        {
+            for token in rows.flatten().filter(|t| valid_uid(t)) {
+                let _ = fs::remove_file(self.file(&token));
             }
         }
     }

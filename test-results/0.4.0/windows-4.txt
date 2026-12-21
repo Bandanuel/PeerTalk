@@ -1,0 +1,10 @@
+PASS authenticated edges 6
+chat {"WS": 37.44, "PrivateBytes": 9.71, "PrivateWS": 8.45, "Peak": 38.26, "CPU_pct_one_core": 1.16, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+QUIC links before dial [3, 3, 3, 3]
+ring 1
+ring 2
+ring 3
+voice4 {"WS": 40.45, "PrivateBytes": 12.31, "PrivateWS": 10.87, "Peak": 43.67, "CPU_pct_one_core": 3.49, "GPU_engine_sum_pct": null, "sent_Bps": 20136, "received_Bps": 20165}
+PASS push-to-talk gate
+PASS creator departure
+after {"WS": 38.73, "PrivateBytes": 10.55, "PrivateWS": 9.15, "Peak": 43.67, "CPU_pct_one_core": 1.55, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}

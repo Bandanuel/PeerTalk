@@ -1,0 +1,64 @@
+[package]
+edition = "2021"
+rust-version = "1.83.0"
+name = "libp2p-tls"
+version = "0.6.2"
+build = false
+exclude = ["src/test_assets"]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "TLS configuration based on libp2p TLS specs."
+readme = false
+license = "MIT"
+repository = "https://github.com/libp2p/rust-libp2p"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lib]
+name = "libp2p_tls"
+path = "src/lib.rs"
+
+[dependencies.futures]
+version = "0.3.30"
+
+[dependencies.futures-rustls]
+version = "0.26.0"
+default-features = false
+
+[dependencies.libp2p-core]
+version = "0.44.0"
+
+[dependencies.libp2p-identity]
+version = "0.3.1"
+
+[dependencies.rcgen]
+version = "0.13"
+
+[dependencies.ring]
+version = "0.17.12"
+
+[dependencies.rustls]
+version = "0.23.9"
+features = [
+    "ring",
+    "std",
+]
+default-features = false
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.webpki]
+version = "0.103"
+features = ["std"]
+package = "rustls-webpki"
+
+[dependencies.x509-parser]
+version = "0.17.0"
+
+[dependencies.yasna]
+version = "0.5.2"

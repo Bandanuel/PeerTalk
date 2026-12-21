@@ -28,7 +28,17 @@ fn main() -> Result<()> {
         "Unexpected signing key"
     );
     let out = PathBuf::from(&args[3]);
-    for name in ["PeerTalk.exe", "PeerTalk-Setup.exe", "PeerTalk-Source.zip"] {
+    let mut names = vec!["PeerTalk.exe", "PeerTalk-Setup.exe", "PeerTalk-Source.zip"];
+    for extra in [
+        "PeerTalk-x86_64.AppImage",
+        "peertalk_0.4.0_amd64.deb",
+        "PeerTalk-ARM64-test.apk",
+    ] {
+        if out.join(extra).is_file() {
+            names.push(extra)
+        }
+    }
+    for name in names {
         let digest = blake3::hash(&fs::read(out.join(name))?);
         let payload = format!(
             "PeerTalk/release/1\n{}\n{name}\n{digest}\n",

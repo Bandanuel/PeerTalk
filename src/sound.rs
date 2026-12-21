@@ -9,7 +9,9 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use iroh::endpoint::Connection;
-use opus_rs::{Application, OpusDecoder, OpusEncoder};
+#[path = "opus.rs"]
+mod opus;
+use opus::{Application, OpusDecoder, OpusEncoder};
 use std::{
     collections::VecDeque,
     sync::{
@@ -43,13 +45,18 @@ fn decode(d: &mut OpusDecoder, b: &[u8]) -> Result<Vec<f32>> {
     ensure!(n == 320, "Частота Opus");
     Ok(pcm)
 }
-type Buffer = Arc<Mutex<VecDeque<f32>>>;
+
 #[derive(Default)]
 pub struct Audio {
     record: Mutex<Option<SyncSender<bool>>>,
     call: Mutex<Option<Call>>,
     last_invite: Mutex<Option<Instant>>,
     pub level: AtomicUsize,
+    pub underruns: AtomicUsize,
+    pub loss: AtomicUsize,
+    pub buffer_ms: AtomicUsize,
+    pub bitrate: AtomicUsize,
+    pub aec: AtomicBool,
     pub test: AtomicBool,
     pub ptt: AtomicBool,
     pub latest: Mutex<Option<(Vec<u8>, u32, u32)>>,
@@ -114,8 +121,7 @@ impl Audio {
                         if send { break } else { return Ok(()) }
                     }
                     let mut samples = mic
-                        .rx
-                        .recv_timeout(Duration::from_secs(2))
+                        .wait(Duration::from_secs(2))
                         .context("Микрофон не отвечает")?;
                     let level = filter.process(&mut samples, &opts, true);
                     c.sound.level.store(level, Relaxed);
@@ -170,7 +176,7 @@ impl Audio {
                     ensure!(b.len() > 2, "Повреждение записи");
                     let n = u16::from_be_bytes([b[0], b[1]]) as usize;
                     ensure!(n + 2 <= b.len(), "Короткий кадр");
-                    while buf.lock().unwrap().len() > 4800 {
+                    while buf.len() >= 5 {
                         ensure!(std::time::Instant::now() < deadline, "Нет вывода звука");
                         std::thread::sleep(Duration::from_millis(20));
                     }
@@ -179,15 +185,21 @@ impl Audio {
                     }
                     let data = decode(&mut d, &b[2..2 + n])?;
                     let gain = opts.master as f32 / 100.;
-                    let mut q = buf.lock().unwrap();
+                    let mut q = [0.; 960];
                     for (i, &x) in data.iter().enumerate() {
                         let delta = (data.get(i + 1).copied().unwrap_or(x) - x) / 3.;
-                        q.extend([x * gain, (x + delta) * gain, (x + delta * 2.) * gain]);
+                        q[i * 3..i * 3 + 3].copy_from_slice(&[
+                            x * gain,
+                            (x + delta) * gain,
+                            (x + delta * 2.) * gain,
+                        ]);
                     }
+                    buf.force_push(q);
                     b = &b[2 + n..];
                 }
+                buf.force_push([0.; 960]);
                 let end = Instant::now() + Duration::from_secs(2);
-                while !buf.lock().unwrap().is_empty() && Instant::now() < end {
+                while !buf.is_empty() && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(60))
                 }
                 Ok(())
@@ -251,6 +263,8 @@ pub struct Options {
     pub auto: bool,
     pub agc: bool,
     pub suppress: bool,
+    pub noise: u8,
+    pub echo: u8,
     pub push: bool,
     pub quality: u8,
     pub global: bool,
@@ -269,6 +283,8 @@ impl Default for Options {
             auto: true,
             agc: true,
             suppress: true,
+            noise: 2,
+            echo: 1,
             push: false,
             quality: 1,
             global: false,
@@ -288,6 +304,8 @@ impl Default for Options {
 #[derive(Clone)]
 pub struct Peer {
     pub joined: bool,
+    pub loss: u8,
+    pub caps: u8,
     pub muted: bool,
     pub deaf: bool,
     pub speaking: bool,
@@ -300,6 +318,8 @@ impl Peer {
     fn new(invite: bool) -> Self {
         Self {
             joined: false,
+            loss: 0,
+            caps: 0,
             muted: false,
             deaf: false,
             speaking: false,
@@ -311,7 +331,14 @@ impl Peer {
     }
 }
 #[derive(Serialize, Deserialize)]
+// ALPN /3 implies baseline Opus mono, JPEG screen and datagram control.
+// New peers announce control streams (1), Opus (2), JPEG (4), camera TX (8).
+// An absent bitmap (0) identifies an older /3 implementation.
 struct Pulse {
+    #[serde(default)]
+    loss: u8,
+    #[serde(default)]
+    caps: u8,
     roster: Vec<String>,
     muted: bool,
     deaf: bool,
@@ -327,6 +354,7 @@ struct Call {
     peers: BTreeMap<String, Peer>,
     rx: SyncSender<Chunk>,
     started: Instant,
+    control: Option<(u8, bool, bool, bool, usize)>,
     departed: HashSet<String>,
 }
 pub(super) struct Chunk {
@@ -335,12 +363,67 @@ pub(super) struct Chunk {
     system: bool,
     data: Vec<u8>,
 }
+// Control copies travel on independent, higher-priority QUIC streams.
+// A v3 reader discards the unknown nonce. Datagrams preserve compatibility.
+pub const CONTROL: &[u8; 8] = b"PTCALL04";
+fn confirm(c: &crate::net::Core, id: &str, kind: u8, nonce: [u8; 8], data: &[u8]) {
+    let Some(link) = c.online(id).filter(|l| l.conn.alpn() == crate::net::MESH) else {
+        return;
+    };
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let b = frame(kind, nonce, data);
+    rt.spawn(async move {
+        let send = async {
+            let mut s = link.conn.open_uni().await?;
+            s.set_priority(6)?;
+            s.write_all(CONTROL).await?;
+            s.write_all(&b).await?;
+            s.finish()?;
+            let _ = s.stopped().await;
+            Ok::<(), anyhow::Error>(())
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(3), send).await;
+    });
+}
 fn signal(c: &crate::net::Core, id: &str, kind: u8, nonce: [u8; 8], packet: &[u8]) {
     if let Some(l) = c.online(id).filter(|l| l.conn.alpn() == crate::net::MESH) {
         let _ = l.conn.send_datagram(frame(kind, nonce, packet).into());
     }
 }
 impl Audio {
+    pub fn diagnostics(&self, c: &crate::net::Core) -> String {
+        let peers = self.peers();
+        let link = peers
+            .keys()
+            .find_map(|id| c.online(id).map(|l| (id, l.conn)));
+        let Some((id, conn)) = link else {
+            return "Восстановление связи…".into();
+        };
+        let rtt = conn
+            .paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .map(|p| p.rtt().as_millis());
+        let Some(ms) = rtt else {
+            return "Поиск маршрута…".into();
+        };
+        format!(
+            "{} · RTT {} мс · потери {}% · {} кбит/с · буфер {} мс · эхо {} · пропуски {}",
+            c.route(id),
+            ms,
+            self.loss.load(Relaxed),
+            self.bitrate.load(Relaxed),
+            self.buffer_ms.load(Relaxed),
+            if self.aec.load(Relaxed) {
+                "вкл"
+            } else {
+                "выкл"
+            },
+            self.underruns.load(Relaxed)
+        )
+    }
     pub fn info(&self) -> Option<(String, u8, bool)> {
         self.call
             .lock()
@@ -398,6 +481,13 @@ impl Audio {
         ))
     }
     // A replacement transport must first receive a pulse for this call.
+    pub fn supports(&self, id: &str, cap: u8) -> bool {
+        let guard = self.call.lock().unwrap();
+        guard
+            .as_ref()
+            .and_then(|v| v.peers.get(id))
+            .is_some_and(|p| p.caps == 0 || p.caps & cap != 0)
+    }
     pub fn media_connection(&self, c: &Shared, id: &str, nonce: [u8; 8]) -> Option<Connection> {
         let link = c.online(id)?;
         let guard = self.call.lock().unwrap();
@@ -455,6 +545,7 @@ impl Audio {
                 recent.pop_front();
             }
             for id in v.peers.keys() {
+                confirm(c, id, 22, v.nonce, &[]);
                 for _ in 0..3 {
                     signal(c, id, 22, v.nonce, &[]);
                 }
@@ -518,6 +609,11 @@ impl Audio {
         {
             let mut slot = self.call.lock().unwrap();
             ensure!(slot.is_none(), "Уже есть звонок");
+            self.underruns.store(0, Relaxed);
+            self.bitrate.store(0, Relaxed);
+            self.loss.store(0, Relaxed);
+            self.buffer_ms.store(0, Relaxed);
+            self.aec.store(false, Relaxed);
             self.ptt.store(false, Relaxed);
             self.muted.store(false, Relaxed);
             self.deaf.store(false, Relaxed);
@@ -529,6 +625,7 @@ impl Audio {
                 video,
                 rx: tx,
                 started: Instant::now(),
+                control: None,
                 peers: ids
                     .into_iter()
                     .map(|id| (id, Peer::new(stage == 1)))
@@ -601,17 +698,17 @@ impl Audio {
         }
         if b[0] == 22 {
             let mut slot = self.call.lock().unwrap();
-            if let Some(v) = slot.as_mut().filter(|v| v.nonce == n) {
-                if v.peers.remove(id).is_some() {
-                    v.departed.insert(id.into());
-                    let empty = v.peers.is_empty() || v.stage == 2 && id == v.peer;
-                    drop(slot);
-                    if empty {
-                        self.end(c)
-                    } else {
-                        c.changed();
-                        c.notice("Участник вышел из разговора")
-                    }
+            if let Some(v) = slot.as_mut().filter(|v| v.nonce == n)
+                && v.peers.remove(id).is_some()
+            {
+                v.departed.insert(id.into());
+                let empty = v.peers.is_empty() || v.stage == 2 && id == v.peer;
+                drop(slot);
+                if empty {
+                    self.end(c)
+                } else {
+                    c.changed();
+                    c.notice("Участник вышел из разговора")
                 }
             }
             return;
@@ -701,6 +798,8 @@ impl Audio {
         let p = v.peers.get_mut(id).unwrap();
         let joined = !p.joined;
         p.joined = true;
+        p.loss = msg.loss.min(30);
+        p.caps = msg.caps;
         p.media_link = Some(conn.stable_id());
         p.invite = false;
         p.muted = msg.muted;
@@ -742,6 +841,8 @@ impl Audio {
             return Ok(stage);
         }
         let pulse = Pulse {
+            caps: if cfg!(windows) { 15 } else { 7 },
+            loss: self.loss.load(Relaxed).min(30) as u8,
             roster: v.peers.keys().cloned().collect(),
             muted: self.muted.load(Relaxed),
             deaf: self.deaf.load(Relaxed),
@@ -750,8 +851,14 @@ impl Audio {
             video: v.video,
         };
         let bytes = serde_json::to_vec(&pulse)?;
+        let state = (stage, pulse.muted, pulse.deaf, pulse.share, v.peers.len());
+        let changed = v.control.replace(state) != Some(state);
         for (k, p) in &v.peers {
-            signal(c, k, if p.invite { 20 } else { 21 }, n, &bytes)
+            let kind = if p.invite { 20 } else { 21 };
+            if changed && (p.caps == 0 || p.caps & 1 != 0) {
+                confirm(c, k, kind, n, &bytes)
+            }
+            signal(c, k, kind, n, &bytes)
         }
         Ok(stage)
     }

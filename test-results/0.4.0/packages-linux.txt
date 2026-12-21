@@ -1,0 +1,12 @@
+0x0000000000000001 (NEEDED)       Shared library: [libasound.so.2]
+  0x0000000000000001 (NEEDED)       Shared library: [libfontconfig.so.1]
+  0x0000000000000001 (NEEDED)       Shared library: [libm.so.6]
+  0x0000000000000001 (NEEDED)       Shared library: [libpthread.so.0]
+  0x0000000000000001 (NEEDED)       Shared library: [libc.so.6]
+  0x0000000000000001 (NEEDED)       Shared library: [ld-linux-x86-64.so.2]
+Highest GLIBC symbol version 2.35
+PeerTalk-x86_64.AppImage 14879224 b6acd32e4ad3a1e8c422f401aa754a71f03f5a220fae2a7357dbe12a83c42bf1
+peertalk_0.4.0_amd64.deb 9864468 406aa41d6b0f3dd8ba506a1b678eb1dc1b1b12b52d9f1f1f11dda704008da547
+PASS AppImage SquashFS 8 files, executable and icon match
+PASS Debian ar, control, data, executable and permissions
+ELF SHA-256 4a2afb9512aa113b41f41b5daf7fdcbd31f25fed1e0040f3a782985cc88b0393

@@ -28,7 +28,7 @@ def main():
    p=peer('user'+str(i));peers.append(p);p('synthetic',['Матча','Земляника','Вишня','Чай','Кофе','Мята','Какао','Персик'][i])
   a,b=peers[:2]
   for index,u in enumerate(peers):
-   u('act','invite');route=u('clip')['text'];assert route.startswith('PTI2.')
+   route=u('test-invite')['text'];assert route.startswith('PTI2.')
    for j,p in enumerate(peers):
     if index!=j:p('route',route)
   for p in peers:p.wait(lambda v:v['mesh']==count-1,timeout=60)
