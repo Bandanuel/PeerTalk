@@ -1,0 +1,2 @@
+0.2.0 window WS 37,62 MiB PrivateBytes 11,03 MiB PrivateWS 9,40 MiB PeakWS 39,19 MiB CPU 0,18750 s / 10,00 s
+0.2.0 tray WS 37,70 MiB PrivateBytes 11,20 MiB PrivateWS 9,50 MiB PeakWS 39,19 MiB CPU 0,00000 s / 10,00 s

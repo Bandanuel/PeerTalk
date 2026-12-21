@@ -24,3 +24,5 @@ PeerTalkData/
 .env.*
 installed.ini
 relay.toml
+__pycache__/
+*.pyc

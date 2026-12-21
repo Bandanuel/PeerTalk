@@ -1,0 +1,8 @@
+Run LAN only
+PASS authenticated edges 3
+chat {"WS": 37.02, "PrivateBytes": 9.91, "PrivateWS": 8.55, "Peak": 37.49, "CPU_pct_one_core": 2.72, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+QUIC links before dial [1, 1, 0]
+peer 0 {'mesh': 1, 'members': 3, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 1 {'mesh': 1, 'members': 3, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 2 {'mesh': 0, 'members': 3, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+TimeoutError: UI state did not converge

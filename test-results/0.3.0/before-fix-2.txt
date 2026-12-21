@@ -1,0 +1,12 @@
+Run default network
+PASS authenticated edges 1
+chat {"WS": 40.04, "PrivateBytes": 11.77, "PrivateWS": 9.95, "Peak": 41.22, "CPU_pct_one_core": 3.49, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+TimeoutError: UI state did not converge
+
+Run LAN only
+PASS authenticated edges 1
+chat {"WS": 38.05, "PrivateBytes": 9.68, "PrivateWS": 8.38, "Peak": 38.9, "CPU_pct_one_core": 0.39, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+QUIC links before dial [0, 0]
+peer 0 {'mesh': 0, 'members': 2, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 1 {'mesh': 0, 'members': 2, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+TimeoutError: UI state did not converge

@@ -1,4 +1,4 @@
-//! Mono Opus, 16 kHz, 20 ms frames. Neither calls nor voice notes need a temporary WAV.
+//! Voice notes remain readable at 16 kHz. Calls use 48 kHz mono at 20 ms. Neither calls nor voice notes need a temporary WAV.
 use crate::{
     net::{Event, Shared},
     vault::random,
@@ -43,121 +43,34 @@ fn decode(d: &mut OpusDecoder, b: &[u8]) -> Result<Vec<f32>> {
     ensure!(n == 320, "Частота Opus");
     Ok(pcm)
 }
-fn microphone() -> Result<(Stream, Receiver<Vec<f32>>)> {
-    let dev = cpal::default_host()
-        .default_input_device()
-        .context("Микрофон недоступен")?;
-    let config = dev.default_input_config()?;
-    let format = config.sample_format();
-    let config: cpal::StreamConfig = config.into();
-    let (tx, rx) = mpsc::sync_channel(8);
-    let fail = tx.clone();
-    let ch = config.channels as usize;
-    let mut phase = 0;
-    let mut chunk = Vec::with_capacity(320);
-    let rate = config.sample_rate.0;
-    let mut sample = move |v: f32| {
-        phase += 16000;
-        while phase >= rate {
-            phase -= rate;
-            chunk.push(v);
-            if chunk.len() == 320 {
-                let _ = tx.try_send(std::mem::replace(&mut chunk, Vec::with_capacity(320)));
-            }
-        }
-    };
-    let err = move |_| {
-        let _ = fail.try_send(vec![]);
-    };
-    let stream = match format {
-        SampleFormat::F32 => dev.build_input_stream(
-            &config,
-            move |b: &[f32], _| {
-                for f in b.chunks_exact(ch) {
-                    sample(f[0])
-                }
-            },
-            err,
-            None,
-        )?,
-        SampleFormat::I16 => dev.build_input_stream(
-            &config,
-            move |b: &[i16], _| {
-                for f in b.chunks_exact(ch) {
-                    sample(f[0] as f32 / 32768.)
-                }
-            },
-            err,
-            None,
-        )?,
-        _ => bail!("Формат микрофона не поддерживается"),
-    };
-    stream.play()?;
-    Ok((stream, rx))
-}
 type Buffer = Arc<Mutex<VecDeque<f32>>>;
-fn speaker() -> Result<(Stream, Buffer)> {
-    let dev: Device = cpal::default_host()
-        .default_output_device()
-        .context("Нет устройства вывода")?;
-    let cfg = dev.default_output_config()?;
-    let format = cfg.sample_format();
-    let cfg: cpal::StreamConfig = cfg.into();
-    let pcm: Buffer = Default::default();
-    let data = pcm.clone();
-    let ch = cfg.channels as usize;
-    let rate = cfg.sample_rate.0;
-    let mut phase = rate;
-    let mut v = 0.;
-    let mut sample = move |q: &mut VecDeque<f32>| {
-        while phase >= rate {
-            phase -= rate;
-            v = q.pop_front().unwrap_or(0.0)
-        }
-        phase += 16000;
-        v.clamp(-1.0, 1.0)
-    };
-    let stream = match format {
-        SampleFormat::F32 => dev.build_output_stream(
-            &cfg,
-            move |b: &mut [f32], _| {
-                let mut q = data.lock().unwrap();
-                for f in b.chunks_exact_mut(ch) {
-                    f.fill(sample(&mut q))
-                }
-            },
-            |_| {},
-            None,
-        )?,
-        SampleFormat::I16 => dev.build_output_stream(
-            &cfg,
-            move |b: &mut [i16], _| {
-                let mut q = data.lock().unwrap();
-                for f in b.chunks_exact_mut(ch) {
-                    f.fill((sample(&mut q) * 32767.) as i16)
-                }
-            },
-            |_| {},
-            None,
-        )?,
-        _ => bail!("Формат динамиков не поддерживается"),
-    };
-    stream.play()?;
-    Ok((stream, pcm))
-}
 #[derive(Default)]
 pub struct Audio {
     record: Mutex<Option<SyncSender<bool>>>,
     call: Mutex<Option<Call>>,
     last_invite: Mutex<Option<Instant>>,
-}
-struct Call {
-    peer: String,
-    nonce: [u8; 8],
-    stage: u8,
-    rx: SyncSender<Vec<u8>>,
-    last: Instant,
-    video: bool,
+    pub level: AtomicUsize,
+    pub test: AtomicBool,
+    pub ptt: AtomicBool,
+    pub latest: Mutex<Option<(Vec<u8>, u32, u32)>>,
+    pub preview: AtomicUsize,
+    pub sharing: AtomicBool,
+    pub loopback: AtomicBool,
+    pub camera: AtomicBool,
+    pub muted: AtomicBool,
+    pub deaf: AtomicBool,
+    pub received: AtomicUsize,
+    pub sent: AtomicUsize,
+    #[cfg(any(test, feature = "ui-audit"))]
+    pub synthetic: AtomicBool,
+    #[cfg(test)]
+    pub first_encoded: Mutex<Option<Instant>>,
+    #[cfg(test)]
+    pub first_mixed: Mutex<Option<Instant>>,
+    pub system_received: AtomicUsize,
+    recent: Mutex<VecDeque<([u8; 8], Instant)>>,
+    playing: AtomicBool,
+    pub chime: AtomicUsize,
 }
 fn frame(kind: u8, nonce: [u8; 8], bytes: &[u8]) -> Vec<u8> {
     let mut b = vec![kind];
@@ -165,22 +78,12 @@ fn frame(kind: u8, nonce: [u8; 8], bytes: &[u8]) -> Vec<u8> {
     b.extend(bytes);
     b
 }
-fn signal(conn: &Connection, kind: u8, nonce: [u8; 8]) {
-    let _ = conn.send_datagram(frame(kind, nonce, &[]).into());
-}
 fn worker(f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(f);
 }
 impl Audio {
-    pub fn video_allowed(&self, id: &str, nonce: &[u8; 8]) -> bool {
-        self.call
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|v| v.video && v.stage == 3 && v.peer == id && &v.nonce == nonce)
-    }
     pub fn recording(&self) -> bool {
         self.record.lock().unwrap().is_some()
     }
@@ -193,22 +96,32 @@ impl Audio {
         let (tx, cmd) = mpsc::sync_channel(1);
         {
             let mut slot = self.record.lock().unwrap();
-            ensure!(slot.is_none() && self.info().is_none(), "Микрофон занят");
+            ensure!(
+                slot.is_none() && self.info().is_none() && !self.test.load(Relaxed),
+                "Микрофон занят"
+            );
             *slot = Some(tx);
         }
         worker(move || {
             let result = (|| -> Result<()> {
-                let (_stream, rx) = microphone()?;
+                let opts = c.db().profile.audio.clone();
+                let mic = mixer::input(mixer::device(true, &opts.input)?, false)?;
+                let mut filter = mixer::Dsp::default();
                 let mut enc = enc()?;
                 let mut bytes = Vec::new();
                 for _ in 0..6000 {
                     if let Ok(send) = cmd.try_recv() {
                         if send { break } else { return Ok(()) }
                     }
-                    let b = rx
+                    let mut samples = mic
+                        .rx
                         .recv_timeout(Duration::from_secs(2))
                         .context("Микрофон не отвечает")?;
-                    ensure!(b.len() == 320, "Ошибка микрофона");
+                    let level = filter.process(&mut samples, &opts, true);
+                    c.sound.level.store(level, Relaxed);
+                    let b: [f32; 320] = std::array::from_fn(|i| {
+                        (samples[i * 3] + samples[i * 3 + 1] + samples[i * 3 + 2]) / 3.
+                    });
                     let pkt = encode(&mut enc, &b)?;
                     bytes.extend((pkt.len() as u16).to_be_bytes());
                     bytes.extend(pkt);
@@ -224,20 +137,32 @@ impl Audio {
                 c.wake(&id);
                 Ok(())
             })();
+
             if let Err(e) = result {
                 c.notice(e.to_string())
             }
+            c.sound.level.store(0, Relaxed);
             c.sound.record.lock().unwrap().take();
             c.changed()
         });
         Ok(())
     }
     pub fn play(&self, c: Shared, data: Vec<u8>) {
+        if self.info().is_some() || self.test.load(Relaxed) {
+            c.notice("Прослушивание доступно после завершения разговора или проверки.");
+            return;
+        }
+        if self.playing.swap(true, Relaxed) {
+            return;
+        }
         worker(move || {
             let result = (|| -> Result<()> {
-                let (_stream, buf) = speaker()?;
+                let opts = c.db().profile.audio.clone();
+                let out = mixer::output(mixer::device(false, &opts.output)?)?;
+                let buf = &out.pcm;
                 let mut d = dec()?;
                 let mut b = data.as_slice();
+                let deadline = Instant::now() + Duration::from_secs(126);
                 for _ in 0..6000 {
                     if b.is_empty() {
                         break;
@@ -245,223 +170,33 @@ impl Audio {
                     ensure!(b.len() > 2, "Повреждение записи");
                     let n = u16::from_be_bytes([b[0], b[1]]) as usize;
                     ensure!(n + 2 <= b.len(), "Короткий кадр");
-                    buf.lock().unwrap().extend(decode(&mut d, &b[2..2 + n])?);
+                    while buf.lock().unwrap().len() > 4800 {
+                        ensure!(std::time::Instant::now() < deadline, "Нет вывода звука");
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    if c.sound.info().is_some() || c.sound.test.load(Relaxed) {
+                        break;
+                    }
+                    let data = decode(&mut d, &b[2..2 + n])?;
+                    let gain = opts.master as f32 / 100.;
+                    let mut q = buf.lock().unwrap();
+                    for (i, &x) in data.iter().enumerate() {
+                        let delta = (data.get(i + 1).copied().unwrap_or(x) - x) / 3.;
+                        q.extend([x * gain, (x + delta) * gain, (x + delta * 2.) * gain]);
+                    }
                     b = &b[2 + n..];
                 }
-                let end = Instant::now() + Duration::from_secs(123);
+                let end = Instant::now() + Duration::from_secs(2);
                 while !buf.lock().unwrap().is_empty() && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(60))
                 }
                 Ok(())
             })();
+            c.sound.playing.store(false, Relaxed);
             if let Err(e) = result {
                 c.notice(e.to_string())
             }
         })
-    }
-    pub fn info(&self) -> Option<(String, u8, bool)> {
-        self.call
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|v| (v.peer.clone(), v.stage, v.video))
-    }
-    pub fn disconnected(&self, id: &str) {
-        let mut v = self.call.lock().unwrap();
-        if v.as_ref().is_some_and(|v| v.peer == id) {
-            v.take();
-        }
-    }
-    pub fn end(&self, c: &Shared) {
-        if let Some(v) = self.call.lock().unwrap().take() {
-            if let Some(l) = c.online(&v.peer) {
-                for _ in 0..3 {
-                    signal(&l.conn, 4, v.nonce);
-                }
-            }
-        }
-        c.changed()
-    }
-    pub fn dial(&self, c: &Shared, id: &str, video: bool) -> Result<()> {
-        ensure!(c.online(id).is_some(), "Собеседник не в сети");
-        self.begin(c, id, random(), 1, video)
-    }
-    fn begin(&self, c: &Shared, id: &str, nonce: [u8; 8], stage: u8, video: bool) -> Result<()> {
-        ensure!(!self.recording(), "Запись уже идёт");
-        let (tx, rx) = mpsc::sync_channel(14);
-        {
-            let mut slot = self.call.lock().unwrap();
-            ensure!(slot.is_none(), "Уже есть звонок");
-            *slot = Some(Call {
-                peer: id.into(),
-                nonce,
-                stage,
-                rx: tx,
-                last: Instant::now(),
-                video,
-            });
-        }
-        if stage == 2 {
-            (c.emit)(Event::Alert("Входящий звонок"))
-        }
-        c.changed();
-        let c = c.clone();
-        let id = id.to_string();
-        let handle = tokio::runtime::Handle::current();
-        worker(move || {
-            let outcome = run(&c, &id, nonce, rx, video, handle);
-            let mut slot = c.sound.call.lock().unwrap();
-            if slot.as_ref().is_some_and(|v| v.nonce == nonce) {
-                slot.take();
-                if let Some(l) = c.online(&id) {
-                    signal(&l.conn, 4, nonce)
-                }
-                if let Err(e) = outcome {
-                    c.notice(e.to_string())
-                }
-            }
-            drop(slot);
-            c.changed()
-        });
-        Ok(())
-    }
-    pub fn answer(&self, c: &Shared) {
-        if let Some(v) = self.call.lock().unwrap().as_mut() {
-            if v.stage == 2 {
-                v.stage = 3;
-                v.last = Instant::now();
-                if let Some(l) = c.online(&v.peer) {
-                    signal(&l.conn, 3, v.nonce)
-                }
-            }
-        }
-        c.changed()
-    }
-    pub fn packet(&self, c: &Shared, id: &str, conn: &Connection, b: &[u8]) {
-        if b.len() < 9 || b.len() > 525 {
-            return;
-        }
-        let nonce = b[1..9].try_into().unwrap();
-        let mut slot = self.call.lock().unwrap();
-        if matches!(b[0], 2 | 7) {
-            if let Some(v) = slot.as_ref() {
-                if v.nonce == nonce && v.peer == id {
-                    if v.stage == 3 {
-                        signal(conn, 3, nonce)
-                    }
-                    return;
-                }
-                signal(conn, 4, nonce);
-                return;
-            }
-            drop(slot);
-            let mut last = self.last_invite.lock().unwrap();
-            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(8)) {
-                return;
-            }
-            *last = Some(Instant::now());
-            drop(last);
-            if self.begin(c, id, nonce, 2, b[0] == 7).is_err() {
-                signal(conn, 4, nonce)
-            }
-            return;
-        }
-        let Some(v) = slot.as_mut() else { return };
-        if v.peer != id || nonce != v.nonce {
-            return;
-        }
-        match b[0] {
-            3 if v.stage == 1 => {
-                v.stage = 3;
-                v.last = Instant::now();
-                c.changed()
-            }
-            4 => {
-                slot.take();
-                c.changed()
-            }
-            5 if v.stage == 3 => {
-                v.last = Instant::now();
-                let _ = v.rx.try_send(b[9..].to_vec());
-            }
-            _ => (),
-        }
-    }
-}
-fn run(
-    c: &Shared,
-    id: &str,
-    nonce: [u8; 8],
-    rx: Receiver<Vec<u8>>,
-    video: bool,
-    handle: tokio::runtime::Handle,
-) -> Result<()> {
-    let conn = c.online(id).context("Связь потеряна")?.conn;
-    loop {
-        {
-            let slot = c.sound.call.lock().unwrap();
-            let Some(v) = slot.as_ref() else {
-                return Ok(());
-            };
-            if nonce != v.nonce {
-                return Ok(());
-            }
-            if v.stage == 3 {
-                break;
-            }
-            ensure!(v.last.elapsed() < Duration::from_secs(35), "Нет ответа");
-            if v.stage == 1 {
-                signal(&conn, if video { 7 } else { 2 }, nonce)
-            }
-        }
-        std::thread::sleep(Duration::from_millis(350))
-    }
-    let (_input, mic) = microphone()?;
-    let (_output, pcm) = speaker()?;
-    let mut enc = enc()?;
-    let mut dec = dec()?;
-    if video {
-        crate::video::camera(c.clone(), id.to_owned(), nonce, conn.clone(), handle);
-    }
-    let mut seq = 0u32;
-    let mut last = None;
-    loop {
-        let samples = mic.recv_timeout(Duration::from_secs(2))?;
-        {
-            let slot = c.sound.call.lock().unwrap();
-            let Some(v) = slot.as_ref() else {
-                return Ok(());
-            };
-            if nonce != v.nonce {
-                return Ok(());
-            }
-            ensure!(
-                v.last.elapsed() < Duration::from_secs(10),
-                "Пропал звук собеседника"
-            );
-        }
-        ensure!(samples.len() == 320, "Отключён микрофон");
-        let mut pkt = frame(5, nonce, &seq.to_be_bytes());
-        seq = seq.wrapping_add(1);
-        pkt.extend(encode(&mut enc, &samples)?);
-        conn.send_datagram(pkt.into())?;
-        while let Ok(b) = rx.try_recv() {
-            if b.len() <= 4 {
-                continue;
-            }
-            let s = u32::from_be_bytes(b[..4].try_into()?);
-            if last.is_some_and(|v| s <= v) {
-                continue;
-            }
-            last = Some(s);
-            if let Ok(samples) = decode(&mut dec, &b[4..]) {
-                let mut q = pcm.lock().unwrap();
-                if q.len() > 4800 {
-                    q.clear()
-                }
-                q.extend(samples)
-            }
-        }
     }
 }
 #[cfg(test)]
@@ -490,5 +225,534 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+}
+
+use crate::vault::{display, parse};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+};
+#[path = "mixer.rs"]
+mod mixer;
+#[allow(unused_imports)] // The CLI network harness does not expose the UI.
+pub use mixer::{device_names, tone};
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct Options {
+    pub input: String,
+    pub output: String,
+    pub gain: u16,
+    pub master: u16,
+    pub notice: u16,
+    pub ring: u16,
+    pub threshold: u16,
+    pub auto: bool,
+    pub agc: bool,
+    pub suppress: bool,
+    pub push: bool,
+    pub quality: u8,
+    pub global: bool,
+    pub keys: [String; 7],
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            input: String::new(),
+            output: String::new(),
+            gain: 100,
+            master: 100,
+            notice: 40,
+            ring: 60,
+            threshold: 2,
+            auto: true,
+            agc: true,
+            suppress: true,
+            push: false,
+            quality: 1,
+            global: false,
+            keys: [
+                "Ctrl+Shift+M",
+                "Ctrl+Shift+D",
+                "F8",
+                "Ctrl+Shift+A",
+                "Ctrl+Shift+E",
+                "Ctrl+Shift+O",
+                "Ctrl+Shift+S",
+            ]
+            .map(str::to_string),
+        }
+    }
+}
+#[derive(Clone)]
+pub struct Peer {
+    pub joined: bool,
+    pub muted: bool,
+    pub deaf: bool,
+    pub speaking: bool,
+    pub sharing: bool,
+    pub seen: Instant,
+    media_link: Option<usize>,
+    invite: bool,
+}
+impl Peer {
+    fn new(invite: bool) -> Self {
+        Self {
+            joined: false,
+            muted: false,
+            deaf: false,
+            speaking: false,
+            sharing: false,
+            seen: Instant::now(),
+            invite,
+            media_link: None,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Pulse {
+    roster: Vec<String>,
+    muted: bool,
+    deaf: bool,
+    speaking: bool,
+    share: bool,
+    video: bool,
+}
+struct Call {
+    peer: String,
+    nonce: [u8; 8],
+    stage: u8,
+    video: bool,
+    peers: BTreeMap<String, Peer>,
+    rx: SyncSender<Chunk>,
+    started: Instant,
+    departed: HashSet<String>,
+}
+pub(super) struct Chunk {
+    peer: String,
+    seq: u32,
+    system: bool,
+    data: Vec<u8>,
+}
+fn signal(c: &crate::net::Core, id: &str, kind: u8, nonce: [u8; 8], packet: &[u8]) {
+    if let Some(l) = c.online(id).filter(|l| l.conn.alpn() == crate::net::MESH) {
+        let _ = l.conn.send_datagram(frame(kind, nonce, packet).into());
+    }
+}
+impl Audio {
+    pub fn info(&self) -> Option<(String, u8, bool)> {
+        self.call
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|v| (v.peer.clone(), v.stage, v.video))
+    }
+    pub fn peers(&self) -> BTreeMap<String, Peer> {
+        self.call
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|v| v.peers.clone())
+            .unwrap_or_default()
+    }
+    pub fn video_allowed(&self, id: &str, n: &[u8; 8]) -> bool {
+        self.call.lock().unwrap().as_ref().is_some_and(|v| {
+            v.stage == 3
+                && v.video
+                && v.peers.len() == 1
+                && v.peers.contains_key(id)
+                && v.nonce == *n
+        })
+    }
+    pub fn share_owner(&self) -> Option<String> {
+        let v = self.call.lock().unwrap();
+        v.as_ref()?
+            .peers
+            .iter()
+            .find(|(_, p)| p.joined && p.sharing && p.seen.elapsed().as_secs() < 4)
+            .map(|(k, _)| k.clone())
+    }
+    pub fn incoming_screen(&self, id: &str, n: &[u8; 8]) -> bool {
+        !self.sharing.load(Relaxed)
+            && self.share_owner().as_deref() == Some(id)
+            && self
+                .call
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|v| v.stage == 3 && v.nonce == *n)
+    }
+    pub fn destinations(&self) -> Option<([u8; 8], Vec<String>)> {
+        let guard = self.call.lock().unwrap();
+        let v = guard.as_ref().filter(|x| x.stage == 3)?;
+        Some((
+            v.nonce,
+            v.peers
+                .iter()
+                .filter(|(_, p)| {
+                    p.joined && p.media_link.is_some() && p.seen.elapsed().as_secs() < 4
+                })
+                .map(|(k, _)| k.clone())
+                .collect(),
+        ))
+    }
+    // A replacement transport must first receive a pulse for this call.
+    pub fn media_connection(&self, c: &Shared, id: &str, nonce: [u8; 8]) -> Option<Connection> {
+        let link = c.online(id)?;
+        let guard = self.call.lock().unwrap();
+        let call = guard
+            .as_ref()
+            .filter(|v| v.nonce == nonce && v.stage == 3)?;
+        let peer = call.peers.get(id)?;
+        (peer.joined
+            && peer.media_link == Some(link.conn.stable_id())
+            && peer.seen.elapsed().as_secs() < 4)
+            .then_some(link.conn)
+    }
+    pub fn revoke(&self, c: &crate::net::Core, id: &str) {
+        let mut slot = self.call.lock().unwrap();
+        let Some(v) = slot.as_mut() else { return };
+        if v.peers.remove(id).is_none() {
+            return;
+        }
+        v.departed.insert(id.to_owned());
+        let close = v.peers.is_empty() || v.stage == 2 && v.peer == id;
+        drop(slot);
+        if close {
+            self.end(c)
+        }
+    }
+    pub fn stop_share(&self) {
+        self.sharing.store(false, Relaxed);
+        self.loopback.store(false, Relaxed);
+        self.preview.fetch_add(1, Relaxed);
+        self.latest.lock().unwrap().take();
+    }
+    pub fn disconnected(&self, id: &str) {
+        if let Some(p) = self
+            .call
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|v| v.peers.get_mut(id))
+        {
+            p.media_link = None;
+            p.speaking = false;
+            p.sharing = false;
+        }
+    }
+    pub fn end(&self, c: &crate::net::Core) {
+        let old = self.call.lock().unwrap().take();
+        if let Some(v) = old {
+            self.camera.store(false, Relaxed);
+            self.chime.store(0, Relaxed);
+            self.stop_share();
+            self.level.store(0, Relaxed);
+            let mut recent = self.recent.lock().unwrap();
+            recent.push_back((v.nonce, Instant::now()));
+            if recent.len() > 32 {
+                recent.pop_front();
+            }
+            for id in v.peers.keys() {
+                for _ in 0..3 {
+                    signal(c, id, 22, v.nonce, &[]);
+                }
+            }
+            c.changed()
+        }
+    }
+    pub fn dial(&self, c: &Shared, id: &str, video: bool) -> Result<()> {
+        let peers = if id.starts_with("g-") {
+            ensure!(!video, "Камера доступна только в личных звонках");
+            let db = c.db();
+            let r = db.rooms.get(id).context("Нет группы")?;
+            r.members
+                .iter()
+                .filter(|k| db.room_access(id, k) && c.mesh(k))
+                .cloned()
+                .collect()
+        } else {
+            vec![id.to_owned()]
+        };
+        self.start(c, id.to_string(), peers, video)
+    }
+    pub fn start(&self, c: &Shared, label: String, ids: Vec<String>, video: bool) -> Result<()> {
+        ensure!(
+            !ids.is_empty()
+                && ids.len() <= 7
+                && (!video || ids.len() == 1)
+                && ids.iter().all(|k| c.mesh(k)),
+            "Для звонка нужны друзья в сети с PeerTalk 0.3 и QUIC."
+        );
+        self.begin(c, label, ids, random(), 1, video)
+    }
+    pub fn invite(&self, c: &Shared, id: String) -> Result<()> {
+        ensure!(c.mesh(&id), "Нужен контакт в сети с версией 0.3.");
+        let mut guard = self.call.lock().unwrap();
+        let v = guard.as_mut().context("Нет разговора")?;
+        ensure!(
+            v.stage != 2 && !v.video && v.peers.len() < 7 && !v.peers.contains_key(&id),
+            "Приглашение недоступно"
+        );
+        v.departed.remove(&id);
+        v.peers.insert(id, Peer::new(true));
+        drop(guard);
+        c.changed();
+        Ok(())
+    }
+    fn begin(
+        &self,
+        c: &Shared,
+        label: String,
+        ids: Vec<String>,
+        nonce: [u8; 8],
+        stage: u8,
+        video: bool,
+    ) -> Result<()> {
+        ensure!(
+            !self.recording() && !self.test.load(Relaxed),
+            "Сначала остановите проверку или запись."
+        );
+        let (tx, rx) = mpsc::sync_channel(80);
+        {
+            let mut slot = self.call.lock().unwrap();
+            ensure!(slot.is_none(), "Уже есть звонок");
+            self.ptt.store(false, Relaxed);
+            self.muted.store(false, Relaxed);
+            self.deaf.store(false, Relaxed);
+            self.camera.store(stage == 1 && video, Relaxed);
+            *slot = Some(Call {
+                peer: label,
+                nonce,
+                stage,
+                video,
+                rx: tx,
+                started: Instant::now(),
+                peers: ids
+                    .into_iter()
+                    .map(|id| (id, Peer::new(stage == 1)))
+                    .collect(),
+                departed: Default::default(),
+            });
+        }
+        if stage == 2 {
+            (c.emit)(Event::Alert("Входящий звонок"))
+        }
+        c.changed();
+        let c = c.clone();
+        let handle = tokio::runtime::Handle::current();
+        worker(move || {
+            let _guard = handle.enter();
+            let result = mixer::run(&c, nonce, rx);
+            if c.sound.matches(nonce) {
+                if let Err(e) = result {
+                    c.notice(e.to_string());
+                }
+                c.sound.end(&c);
+            }
+        });
+        Ok(())
+    }
+    fn matches(&self, n: [u8; 8]) -> bool {
+        self.call
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|v| v.nonce == n)
+    }
+    pub fn answer(&self, c: &Shared) {
+        if let Some(v) = self.call.lock().unwrap().as_mut().filter(|v| v.stage == 2) {
+            v.stage = 3;
+            v.started = Instant::now();
+            self.camera.store(v.video, Relaxed);
+        }
+        c.changed()
+    }
+    pub fn packet(&self, c: &Shared, id: &str, conn: &Connection, b: &[u8]) {
+        if !(9..=1000).contains(&b.len()) || conn.alpn() != crate::net::MESH {
+            return;
+        }
+        let n = b[1..9].try_into().unwrap();
+        if matches!(b[0], 23 | 24) {
+            if !(15..=525).contains(&b.len()) || self.deaf.load(Relaxed) {
+                return;
+            }
+            let slot = self.call.lock().unwrap();
+            let Some(v) = slot.as_ref().filter(|v| v.stage == 3 && v.nonce == n) else {
+                return;
+            };
+            if !v.peers.get(id).is_some_and(|p| {
+                p.joined && p.media_link == Some(conn.stable_id()) && (b[0] != 24 || p.sharing)
+            }) {
+                return;
+            }
+            self.received.fetch_add(b.len(), Relaxed);
+            if b[0] == 24 {
+                self.system_received.fetch_add(b.len(), Relaxed);
+            }
+            let _ = v.rx.try_send(Chunk {
+                peer: id.into(),
+                seq: u32::from_be_bytes(b[9..13].try_into().unwrap()),
+                system: b[0] == 24,
+                data: b[13..].to_vec(),
+            });
+            return;
+        }
+        if b[0] == 22 {
+            let mut slot = self.call.lock().unwrap();
+            if let Some(v) = slot.as_mut().filter(|v| v.nonce == n) {
+                if v.peers.remove(id).is_some() {
+                    v.departed.insert(id.into());
+                    let empty = v.peers.is_empty() || v.stage == 2 && id == v.peer;
+                    drop(slot);
+                    if empty {
+                        self.end(c)
+                    } else {
+                        c.changed();
+                        c.notice("Участник вышел из разговора")
+                    }
+                }
+            }
+            return;
+        }
+        if !matches!(b[0], 20 | 21) {
+            return;
+        }
+        let Ok(msg) = serde_json::from_slice::<Pulse>(&b[9..]) else {
+            return;
+        };
+        if msg.roster.len() > 7
+            || msg.roster.iter().any(|s| parse(s).is_err())
+            || msg.video && msg.roster.len() > 1
+        {
+            return;
+        }
+        let (me, allowed, dnd) = {
+            let db = c.db();
+            let me = display(db.id());
+            if db.status(id) != Some(crate::db::Status::Friend) {
+                return;
+            }
+            let allowed = msg
+                .roster
+                .iter()
+                .filter(|p| db.status(p) == Some(crate::db::Status::Friend))
+                .cloned()
+                .collect::<Vec<_>>();
+            (me, allowed, db.quiet(id))
+        };
+        if !msg.roster.contains(&me) {
+            return;
+        }
+        let mut slot = self.call.lock().unwrap();
+        if b[0] == 20 {
+            if let Some(v) = slot.as_ref() {
+                if v.nonce == n && v.peers.contains_key(id) {
+                    return;
+                }
+                // Crossed private calls converge on one nonce. Never convert an
+                // outgoing voice request into consent to a camera or conference.
+                if v.stage == 1
+                    && v.peers.len() == 1
+                    && v.peers.contains_key(id)
+                    && msg.roster.len() == 1
+                    && v.video == msg.video
+                    && n < v.nonce
+                {
+                    drop(slot);
+                    self.end(c);
+                } else {
+                    signal(c, id, 22, n, &[]);
+                    return;
+                }
+            } else {
+                drop(slot);
+            }
+            if dnd
+                || self
+                    .recent
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(k, t)| *k == n && t.elapsed().as_secs() < 60)
+            {
+                signal(c, id, 22, n, &[]);
+                return;
+            }
+            let mut last = self.last_invite.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                return;
+            }
+            *last = Some(Instant::now());
+            drop(last);
+            let mut ids = vec![id.to_string()];
+            ids.extend(allowed.into_iter().filter(|p| p != id));
+            if self.begin(c, id.to_string(), ids, n, 2, msg.video).is_err() {
+                signal(c, id, 22, n, &[])
+            }
+            return;
+        }
+        let Some(v) = slot.as_mut().filter(|v| {
+            v.nonce == n && v.stage != 2 && v.peers.contains_key(id) && v.video == msg.video
+        }) else {
+            return;
+        };
+        let p = v.peers.get_mut(id).unwrap();
+        let joined = !p.joined;
+        p.joined = true;
+        p.media_link = Some(conn.stable_id());
+        p.invite = false;
+        p.muted = msg.muted;
+        p.deaf = msg.deaf;
+        p.speaking = msg.speaking;
+        p.seen = Instant::now();
+        p.sharing = msg.share;
+        v.stage = 3;
+        if !v.video {
+            for who in allowed {
+                if v.peers.len() < 7 && !v.departed.contains(&who) {
+                    v.peers.entry(who).or_insert_with(|| Peer::new(false));
+                }
+            }
+        }
+        drop(slot);
+        if msg.share && self.sharing.load(Relaxed) && id < me.as_str() {
+            self.stop_share();
+            c.notice("Другой участник начал показ экрана");
+        }
+        if joined {
+            c.changed();
+            if self.peers().len() > 1 {
+                c.notice("Участник подключился")
+            }
+        }
+    }
+    fn pulse(&self, c: &Shared, n: [u8; 8]) -> Result<u8> {
+        let mut slot = self.call.lock().unwrap();
+        let v = slot
+            .as_mut()
+            .filter(|v| v.nonce == n)
+            .context("Звонок завершён")?;
+        v.peers
+            .retain(|_, p| p.seen.elapsed().as_secs() < if p.joined { 55 } else { 35 });
+        ensure!(!v.peers.is_empty(), "Нет ответа от участников");
+        let stage = v.stage;
+        if stage == 2 {
+            return Ok(stage);
+        }
+        let pulse = Pulse {
+            roster: v.peers.keys().cloned().collect(),
+            muted: self.muted.load(Relaxed),
+            deaf: self.deaf.load(Relaxed),
+            speaking: self.level.load(Relaxed) > 1,
+            share: self.sharing.load(Relaxed),
+            video: v.video,
+        };
+        let bytes = serde_json::to_vec(&pulse)?;
+        for (k, p) in &v.peers {
+            signal(c, k, if p.invite { 20 } else { 21 }, n, &bytes)
+        }
+        Ok(stage)
     }
 }

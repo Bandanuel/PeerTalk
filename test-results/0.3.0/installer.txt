@@ -1,0 +1,5 @@
+PASS upgrade 0.2.0 install, binary identical
+PASS upgrade 0.3.0 install, binary identical
+PASS upgrade uninstall
+PASS fresh 0.3.0 install, binary identical
+PASS fresh uninstall

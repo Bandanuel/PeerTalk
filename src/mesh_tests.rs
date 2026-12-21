@@ -1,0 +1,295 @@
+use crate::{db::*, net::*, vault::*};
+use anyhow::{Result, ensure};
+use std::{
+    sync::atomic::Ordering::Relaxed,
+    time::{Duration, Instant},
+};
+async fn until(label: &str, f: impl Fn() -> bool) -> Result<()> {
+    let start = Instant::now();
+    while !f() {
+        ensure!(
+            start.elapsed() < Duration::from_secs(24),
+            "Deadline {label}"
+        );
+        tokio::time::sleep(Duration::from_millis(45)).await;
+    }
+    println!("OK {label}");
+    Ok(())
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn conference() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("mesh-{}", uid()));
+    let mut peers = Vec::new();
+    let mut ids = Vec::new();
+    let mut eps = Vec::new();
+    for i in 0..8 {
+        let mut db = Db::load(&path.join(i.to_string()))?;
+        let mut p = db.profile.clone();
+        p.lan_only = true;
+        p.lan = false;
+        p.name = format!("test {i}");
+        db.configure(p)?;
+        let c = Core::new(db, |_| {});
+        c.sound.synthetic.store(true, Relaxed);
+        ids.push(display(c.db().id()));
+        eps.push(start(c.clone()).await?);
+        peers.push(c);
+    }
+    for (i, c) in peers.iter().enumerate() {
+        for (j, id) in ids.iter().enumerate() {
+            if i != j {
+                c.routes.lock().unwrap().insert(id.clone(), eps[j].addr());
+                let mut db = c.db();
+                db.add(id)?;
+                db.change(id, Status::Friend)?;
+            }
+        }
+    }
+    for p in &peers {
+        p.retry();
+    }
+    until("8 authenticated endpoints, 28 bidirectional paths", || {
+        peers
+            .iter()
+            .enumerate()
+            .all(|(i, p)| ids.iter().enumerate().all(|(j, id)| i == j || p.mesh(id)))
+    })
+    .await?;
+    let a = &peers[0];
+    let b = &peers[1];
+    let group = a
+        .db()
+        .new_room("friends".into(), String::new(), ids[1..4].to_vec())?;
+    a.wake(&group);
+    until("owner invitations", || {
+        peers[1..4]
+            .iter()
+            .all(|p| p.db().rooms.contains_key(&group))
+    })
+    .await?;
+    for p in &peers[1..4] {
+        p.db().room_action(&group, "join", "")?;
+        p.wake(&group);
+    }
+    until("mutual opt-in", || {
+        peers[..4]
+            .iter()
+            .all(|p| p.db().rooms[&group].joined.len() == 4)
+    })
+    .await?;
+    let mut msg = Body::new("room message".into());
+    a.db().record(&group, &msg, true, "")?;
+    a.wake(&group);
+    until("group fanout and ACK", || {
+        a.db().count(&group, true, 0).unwrap() == 0
+    })
+    .await?;
+    for p in &peers[1..4] {
+        assert_eq!(p.db().history(&group, 10, "room")?.len(), 1);
+    }
+    // Reading a message while a group is focused must preserve all other links.
+    assert_eq!(b.db().read(&group)?, 1);
+    b.wake(&group);
+    for id in &ids[2..] {
+        assert!(b.db().next(id)?.is_none());
+    }
+    println!("OK group read isolated from all private queues");
+    msg.rev = 1;
+    msg.text = "edited".into();
+    a.db().record(&group, &msg, true, "")?;
+    a.wake(&group);
+    until("group edit", || {
+        b.db().history(&group, 10, "edited").unwrap().len() == 1
+    })
+    .await?;
+    b.db()
+        .attach(&group, "hello.bin".into(), false, 5, &b"hello"[..])?;
+    b.wake(&group);
+    until("group attachment", || {
+        a.db().history(&group, 10, "hello.bin").unwrap().len() == 1
+    })
+    .await?;
+    let mut payload = vec![];
+    let file = a.db().history(&group, 10, "hello.bin")?.pop().unwrap();
+    a.db().extract(&file, &mut payload)?;
+    assert_eq!(&payload, b"hello");
+    until("group attachment delivered", || {
+        b.db().count(&group, true, 0).unwrap() == 0
+    })
+    .await?;
+    peers[3].db().room_action(&group, "leave", "")?;
+    peers[3].wake(&group);
+    until("leave propagated", || {
+        peers[..3]
+            .iter()
+            .all(|p| p.db().rooms[&group].left.contains(&ids[3]))
+    })
+    .await?;
+    a.db()
+        .record(&group, &Body::new("after leave".into()), true, "")?;
+    a.wake(&group);
+    until("remaining members", || {
+        a.db().count(&group, true, 0).unwrap() == 0
+    })
+    .await?;
+    assert!(peers[3].db().history(&group, 10, "after leave")?.is_empty());
+    assert!(!peers[4].db().rooms.contains_key(&group));
+    for n in [2, 3, 4, 8] {
+        for p in &peers[..n] {
+            p.sound.received.store(0, Relaxed);
+        }
+        let start = Instant::now();
+        a.sound
+            .start(a, ids[1].clone(), ids[1..n].to_vec(), false)?;
+        until("ringing", || {
+            peers[1..n]
+                .iter()
+                .all(|p| p.sound.info().is_some_and(|v| v.1 == 2))
+        })
+        .await?;
+        for p in &peers[1..n] {
+            p.sound.answer(p);
+        }
+        until("every participant receives", || {
+            peers[..n].iter().all(|p| {
+                p.sound.peers().values().filter(|x| x.joined).count() == n - 1
+                    && p.sound.received.load(Relaxed) > 500
+            })
+        })
+        .await?;
+        println!("mesh {} ready {:?} synthetic PCM", n, start.elapsed());
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        if n == 2 {
+            until("decoded PCM", || {
+                b.sound.first_mixed.lock().unwrap().is_some()
+            })
+            .await?;
+            let delta = b
+                .sound
+                .first_mixed
+                .lock()
+                .unwrap()
+                .unwrap()
+                .saturating_duration_since(a.sound.first_encoded.lock().unwrap().unwrap());
+            println!(
+                "first local voice frame capture-buffer to receiver mixer {:?}",
+                delta
+            );
+            let (nonce, _) = a.sound.destinations().unwrap();
+            let mut forged = vec![23];
+            forged.extend(nonce);
+            forged.extend([0; 12]);
+            let before = a.sound.received.load(Relaxed);
+            a.sound
+                .packet(a, &ids[7], &a.online(&ids[7]).unwrap().conn, &forged);
+            assert!(!a.sound.peers().contains_key(&ids[7]));
+            assert!(a.sound.received.load(Relaxed) >= before);
+            let link = a.sound.media_connection(a, &ids[1], nonce).unwrap();
+            let mut truncated = link.open_uni().await?;
+            truncated.write_all(&nonce[..3]).await?;
+            truncated.finish()?;
+            let count = b.sound.received.load(Relaxed);
+            until("incomplete video header does not interrupt voice", || {
+                b.sound.received.load(Relaxed) > count + 1500
+            })
+            .await?;
+            assert_eq!(
+                link.stable_id(),
+                a.online(&ids[1]).unwrap().conn.stable_id()
+            );
+            a.drop_peer(&ids[1]);
+            assert!(a.sound.media_connection(a, &ids[1], nonce).is_none());
+            a.retry();
+            b.retry();
+            let before = b.sound.received.load(Relaxed);
+            until("call recovered after QUIC drop", || {
+                b.sound.received.load(Relaxed) > before + 1200 && a.mesh(&ids[1])
+            })
+            .await?;
+        }
+        if n == 8 {
+            let secs = std::env::var("PT_SOAK_SECONDS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(3u64)
+                .min(3600);
+            let before = a.sound.received.load(Relaxed);
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            println!(
+                "8-way received {} payload bytes over {} seconds",
+                a.sound.received.load(Relaxed) - before,
+                secs
+            );
+        }
+        a.sound.end(a);
+        if n >= 3 {
+            until("creator left", || {
+                peers[1..n].iter().all(|p| p.sound.peers().len() == n - 2)
+            })
+            .await?;
+            let last = b.sound.received.load(Relaxed);
+            until("media continues without creator", || {
+                b.sound.received.load(Relaxed) > last + 500
+            })
+            .await?;
+        }
+        for p in &peers[1..n] {
+            p.sound.end(p);
+        }
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        assert!(peers.iter().all(|p| p.sound.info().is_none()));
+    }
+    // Crossed calls must converge without answering an unrelated invitation.
+    let _ = a.sound.dial(a, &ids[1], false);
+    let _ = b.sound.dial(b, &ids[0], false);
+    until("simultaneous call converged", || {
+        [a, b]
+            .iter()
+            .any(|c| c.sound.info().is_some_and(|v| v.1 == 2))
+    })
+    .await?;
+    a.sound.answer(a);
+    b.sound.answer(b);
+    until("crossed call answered", || {
+        [a, b]
+            .iter()
+            .all(|c| c.sound.info().is_some_and(|v| v.1 == 3))
+    })
+    .await?;
+    let guest = &peers[2];
+    a.sound.invite(a, ids[2].clone())?;
+    until("add during conversation", || {
+        guest.sound.info().is_some_and(|v| v.1 == 2)
+    })
+    .await?;
+    guest.sound.answer(guest);
+    until("guest joined all peers", || {
+        peers[..3]
+            .iter()
+            .all(|c| c.sound.peers().values().filter(|p| p.joined).count() == 2)
+    })
+    .await?;
+    guest.sound.end(guest);
+    until("guest left, original pair retained", || {
+        [a, b].iter().all(|c| c.sound.peers().len() == 1)
+    })
+    .await?;
+    a.sound.invite(a, ids[3].clone())?;
+    until("ring for decline", || {
+        peers[3].sound.info().is_some_and(|v| v.1 == 2)
+    })
+    .await?;
+    peers[3].sound.end(&peers[3]);
+    until("decline propagated", || a.sound.peers().len() == 1).await?;
+    a.update(&ids[1], Status::Blocked)?;
+    assert!(a.sound.info().is_none());
+    println!("OK blocking the last participant ends the local call");
+    b.sound.end(b);
+    for ep in eps {
+        ep.close().await;
+    }
+    drop(peers);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let _ = std::fs::remove_dir_all(path);
+    Ok(())
+}

@@ -82,9 +82,9 @@ def keyboard():
   a("act","copy-diag");text=a("clip")["text"]
   assert "PeerTalk" in text and 'PT-' not in text and 'Земляника' not in text
   a("act","retry");key("esc");click(128,629);panel('id');key("esc")
-  click(199,21);click(218,93);panel("backup");a('type','short');a("act","export")
+  click(199,21);click(218,128);panel("backup");a('type','short');a("act","export")
   assert '12' in state()["problem"];key("esc")
-  click(210,21);click(244,133);panel('about');key("esc")
+  click(210,21);click(244,165);panel('about');key("esc")
   click(125,160);paste("нет такого контакта");assert state()['lookup']=="нет такого контакта"
   key('a','ctrl');key('back');assert not state()['lookup']
   a('close');assert not state()['visible'];a('restore');assert state()['visible']
@@ -208,7 +208,7 @@ def incompatible(previous):
   b('act','diagnostic')
   v=b.wait(lambda v:'Нужна версия 0.2' in v['diag'],timeout=40)
   assert not v['online'] and v['status']!=2
-  print("PASS 0.1.1 and 0.2.0 show incompatibility on upgraded client")
+  print("PASS upgraded client reports incompatible protocol with 0.1.1")
  finally:a.finish();b.finish()
 
 def controls():

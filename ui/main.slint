@@ -1,4 +1,5 @@
-import { ScrollView,TextEdit } from "std-widgets.slint";
+export {Talk,Speaker} from "talk.slint";
+import { Slider, ComboBox, ScrollView,TextEdit } from "std-widgets.slint";
 import { Label,Button,Check,Field,Glyph,Rule,Face } from "widgets.slint";
 export struct Buddy { id:string, who:string, initial:string, pic:image, online:bool, sub:string, badge:string, status:int }
 export struct Line { uid:string, mine:bool, info:string, body:string, quote:string, file:bool, voice:bool, gone:bool, photo:image, day:string }
@@ -51,6 +52,40 @@ export component Main inherits Window {
     in-out property <image> remote-frame;
     in-out property <int> bottom;
     in-out property <string> panel-title;
+
+    in-out property <[Buddy]> choices;
+    in-out property <string> room-name;
+    in-out property <string> roster;
+    in-out property <bool> owner;
+    in-out property <bool> room;
+    in-out property <bool> quiet;
+    in-out property <bool> favorite;
+    in-out property <[string]> devices-in;
+    in-out property <[string]> devices-out;
+    in-out property <bool> agc;
+    in-out property <bool> suppress;
+    in-out property <bool> auto-vad;
+    in-out property <bool> push;
+    in-out property <bool> testing;
+    in-out property <bool> global-keys;
+    in-out property <int> input-idx;
+    in-out property <int> output-idx;
+    in-out property <int> quality;
+    in-out property <int> presence;
+    in-out property <int> level;
+    in-out property <bool> has-drop;
+    in-out property <float> gain;
+    in-out property <float> threshold;
+    in-out property <float> master;
+    in-out property <float> notice-level;
+    in-out property <float> ring;
+    in-out property <string> key0;
+    in-out property <string> key1;
+    in-out property <string> key2;
+    in-out property <string> key3;
+    in-out property <string> key4;
+    in-out property <string> key5;
+    in-out property <string> key6;
     callback act(string);
     callback select(string);
     callback item(string,bool,string);
@@ -60,7 +95,7 @@ export component Main inherits Window {
     callback alert(string);
     callback find;
     private property <bool> chosen: peer.id!="";
-    private property <bool> ready: chosen && peer.status==2;
+    private property <bool> ready: chosen && (peer.status==2 || peer.status==8);
     private property <bool> old-history: chosen && peer.status==6 && lines.length>0;
     private property <bool> single: root.width < 774px || root.height < 312px;
     private property <bool> tiny: root.width < 520px;
@@ -95,6 +130,7 @@ export component Main inherits Window {
         Rectangle {border-color:#b7c8a5;border-width:1px;background:white;
             VerticalLayout {padding:5px;
                 Button{flat:true;title:"Мой профиль";clicked=>{menu-app.close();root.act("profile");}}
+                Button{flat:true;title:"Голос и видео";clicked=>{menu-app.close();root.act("voice");}}
                 Button{flat:true;title:"Резервная копия";clicked=>{menu-app.close();root.act("backup");}}
                 Button{flat:true;title:"О программе";clicked=>{menu-app.close();root.act("about");}}
                 Rule{}
@@ -108,6 +144,8 @@ export component Main inherits Window {
         Rectangle {border-color:#b7c8a5;border-width:1px;background:white;
             VerticalLayout {padding:5px;
                 Button{flat:true;title:"Добавить по ID";clicked=>{menu-people.close();root.act("add");}}
+                Button{flat:true;title:"Создать группу";clicked=>{menu-people.close();root.act("new-room");}}
+                Button{flat:true;title:"Общий звонок";clicked=>{menu-people.close();root.act("conference");}}
                 Button{flat:true;title:"Скопировать мой ID";clicked=>{menu-people.close();root.act("copy");}}
                 Button{flat:true;title:"Сверить ключ";enabled:root.chosen;clicked=>{menu-people.close();root.act("key");}}
             }
@@ -205,8 +243,10 @@ export component Main inherits Window {
                                     if focus-buddy.has-focus:Rectangle{border-color:#699343;border-width:1px;}
                                     ta:=TouchArea{mouse-cursor:pointer;clicked=>{root.select(p.id);}}
                                     ContextMenuArea { Menu {
-                                        MenuItem {title:"Сверить ключ";activated=>{root.select(p.id);root.act("key");}}
-                                        MenuItem {title:p.status==3?"Разблокировать":"Заблокировать";activated=>{root.select(p.id);root.act("block");}}
+                                        MenuItem {title:"Закрепить / открепить";activated=>{root.select(p.id);root.act("pin");}}
+                                        MenuItem {title:"Уведомления вкл. / выкл.";activated=>{root.select(p.id);root.act("quiet");}}
+                                        MenuItem {title:p.status>=8?"Участники":"Сверить ключ";activated=>{root.select(p.id);root.act("key");}}
+                                        MenuItem {enabled:p.status<8;title:p.status==3?"Разблокировать":"Заблокировать";activated=>{root.select(p.id);root.act("block");}}
                                     }}
                                 }
                             }
@@ -252,7 +292,7 @@ export component Main inherits Window {
                             }
                             if root.ready:Button{locked:root.panel!="";hint:"Найти сообщение";width:36px;icon:@image-url("search.svg");flat:true;clicked=>{root.searching=!root.searching;root.needle="";root.find();}}
                             if root.ready:Button{locked:root.panel!="";width:root.tiny?36px:124px;green:true;hint:root.peer.online?"Позвонить":"Звонок доступен, когда контакт в сети";title:root.tiny?"":"Позвонить";icon:@image-url("phone.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("call");}}
-                            if root.ready:Button{locked:root.panel!="";hint:root.peer.online?"Видеозвонок":"Видеозвонок доступен, когда контакт в сети";width:36px;icon:@image-url("video.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("video");}}
+                            if root.ready && !root.room:Button{locked:root.panel!="";hint:root.peer.online?"Видеозвонок":"Видеозвонок доступен, когда контакт в сети";width:36px;icon:@image-url("video.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("video");}}
                             Button{locked:root.panel!="";width:34px;flat:true;icon:@image-url("dots.svg");clicked=>{root.act("key");}}
                         }
                     }
@@ -265,13 +305,15 @@ export component Main inherits Window {
                             if !root.short-window:Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:76px;height:76px;}
                             Label{text:root.peer.status==1?"Запрос в контакты":root.peer.status==3?"Контакт заблокирован":root.peer.sub;wrap:word-wrap;font-size:18px;font-weight:600;horizontal-alignment:center;}
                             Label{text:root.peer.status==0 || root.peer.status==6?root.detail+" · Повтор автоматически. Если связь не появится, обменяйтесь приглашениями через «Мой ID».":root.peer.status==1?"Сверьте ID с собеседником перед принятием запроса.":"Обмен сообщениями отключён.";wrap:word-wrap;horizontal-alignment:center;color:#718065;}
+                            if root.peer.status==9:Button{title:"Вступить в группу";green:true;clicked=>{root.act("join");}}
+                            if root.peer.status==9:Button{title:"Отклонить";clicked=>{root.act("leave");}}
                             if root.peer.status==1:Button{locked:root.panel!="";title:"Принять";green:true;clicked=>{root.act("accept");}}
                             if root.peer.status==1:Button{locked:root.panel!="";title:"Отклонить";clicked=>{root.act("decline");}}
                             if root.peer.status==0:Button{locked:root.panel!="";title:"Отменить запрос";clicked=>{root.act("cancel-request");}}
                             if root.peer.status==0 || root.peer.status==6:Button{locked:root.panel!="";title:"Повторить попытку";clicked=>{root.act("retry");}}
                             if root.peer.status==4 || root.peer.status==7:Button{locked:root.panel!="";title:"Отправить свой запрос";clicked=>{root.act("request-again");}}
                             Button{locked:root.panel!="";title:"Сверить ID";clicked=>{root.act("key");}}
-                            Button{locked:root.panel!="";title:root.peer.status==3?"Разблокировать":"Заблокировать";clicked=>{root.act("block");}}
+                            if !root.room:Button{locked:root.panel!="";title:root.peer.status==3?"Разблокировать":"Заблокировать";clicked=>{root.act("block");}}
                         }
                     }
                     if root.old-history:Button{locked:root.panel!="";title:"Ждём подтверждения · Повторить";clicked=>{root.act("retry");}}
@@ -379,13 +421,14 @@ export component Main inherits Window {
             }
         }
     }
-    if root.stage>0:Rectangle {width:min(parent.width - 12px,root.video && root.stage==3?368px:323px);height:root.video && root.stage==3?min(289px,parent.height - 54px):102px;x:parent.width - self.width - 6px;y:48px;background:#fffefa;border-color:#97af7f;border-width:1px;border-radius:8px;
+    if root.stage>0 && root.panel=="":Rectangle {width:min(parent.width - 12px,root.video && root.stage==3?368px:323px);height:102px;x:parent.width - self.width - 6px;y:48px;background:#fffefa;border-color:#97af7f;border-width:1px;border-radius:8px;
         drop-shadow-blur:12px;drop-shadow-color:#25301930;
         VerticalLayout {padding:12px;spacing:7px;
             Label{text:root.calling;font-weight:600;horizontal-alignment:center;}
-            if root.video && root.stage==3:Image{height:min(180px,root.height - 153px);source:root.remote-frame;image-fit:contain;}
+
             HorizontalLayout {cross-axis-alignment:center;spacing:8px;alignment:center;
-                if root.stage==2:Button{locked:root.panel!="";title:"Принять";green:true;clicked=>{root.act("answer");}}
+                if root.stage!=2:Button{green:true;title:"Разговор";clicked=>{root.act("talk");}}
+                if root.stage==2:Button{locked:root.panel!="";title:root.video?"С камерой":"Принять";green:true;clicked=>{root.act("answer");}}
                 Button{locked:root.panel!="";title:root.stage==2?"Отклонить":"Завершить";berry:true;clicked=>{root.act("end");}}
             }
         }
@@ -447,6 +490,88 @@ export component Main inherits Window {
                     Label{text:"При отправке собеседник увидит ваше имя и аватар.";wrap:word-wrap;color:#67745f;}
                     Button{title:"Отправить запрос";berry:true;clicked=>{root.act("request");}}
                 }
+
+                if root.panel=="voice":VerticalLayout{spacing:7px;
+                    Label{text:"Вход · микрофон";font-weight:600;}
+                    ComboBox{model:root.devices-in;current-index<=>root.input-idx;}
+                    Rectangle{height:8px;background:#e4e9d9;border-radius:4px;
+                        Rectangle{width:parent.width*root.level/100;x:0px;background:root.level>92?#e96685:#79ac47;border-radius:4px;}
+                    }
+                    Button{title:root.testing?"Остановить проверку":"Проверить микрофон · до 30 с";enabled:root.stage==0;clicked=>{root.act("test-mic");}}
+                    Label{text:"Проверка воспроизводит ваш голос локально. Наденьте наушники.";wrap:word-wrap;font-size:12px;}
+                    HorizontalLayout{spacing:6px;
+                        Label{width:104px;text:"Микрофон";font-size:13px;}
+                        Slider{minimum:0;maximum:200;value<=>root.gain;}
+                        Label{width:46px;text:""+round(root.gain)+"%";horizontal-alignment:right;}
+                    }
+                    HorizontalLayout{spacing:6px;
+                        Label{width:104px;text:"Порог речи";font-size:13px;}
+                        Slider{minimum:0;maximum:100;value<=>root.threshold;enabled:!root.auto-vad;}
+                        Label{width:46px;text:""+round(root.threshold)+"‰";horizontal-alignment:right;}
+                    }
+
+                    Check{caption:"Автоматический порог речи";value<=>root.auto-vad;}
+                    Check{caption:"Автоматическое усиление";value<=>root.agc;}
+                    Check{caption:"Подавление постоянного шума";value<=>root.suppress;}
+                    Check{caption:"Говорить при удержании клавиши";value<=>root.push;}
+                    ComboBox{model:["Экономия · 24–32 кбит/с","Стандарт · 40–48 кбит/с","Высокое · 64–80 кбит/с"];current-index<=>root.quality;}
+                    Rule{}
+                    Label{text:"Выход · наушники или динамики";font-weight:600;}
+                    ComboBox{model:root.devices-out;current-index<=>root.output-idx;}
+                    HorizontalLayout{spacing:6px;
+                        Label{width:104px;text:"Наушники";font-size:13px;}
+                        Slider{minimum:0;maximum:200;value<=>root.master;}
+                        Label{width:46px;text:""+round(root.master)+"%";horizontal-alignment:right;}
+                    }
+                    HorizontalLayout{spacing:6px;
+                        Label{width:104px;text:"Уведомления";font-size:13px;}
+                        Slider{minimum:0;maximum:100;value<=>root.notice-level;}
+                        Label{width:46px;text:""+round(root.notice-level)+"%";horizontal-alignment:right;}
+                    }
+                    HorizontalLayout{spacing:6px;
+                        Label{width:104px;text:"Звонок";font-size:13px;}
+                        Slider{minimum:0;maximum:100;value<=>root.ring;}
+                        Label{width:46px;text:""+round(root.ring)+"%";horizontal-alignment:right;}
+                    }
+
+                    Button{title:"Проверить наушники";clicked=>{root.act("test-out");}}
+                    Button{title:"Горячие клавиши";clicked=>{root.act("shortcuts");}}
+                    Label{text:"Проверка и переход к клавишам сохраняют параметры звука.";font-size:12px;wrap:word-wrap;}
+                    Button{title:"Сохранить";green:true;clicked=>{root.act("save-voice");}}
+                }
+                if root.panel=="keys":VerticalLayout{spacing:6px;
+                    Label{text:"Используйте F1–F11 или Ctrl, Alt, Shift с буквой или цифрой. Пример — Ctrl+Shift+M.";wrap:word-wrap;}
+                    Check{caption:"Действуют и вне PeerTalk";value<=>root.global-keys;}
+                    Label{text:"Микрофон";} Field{value<=>root.key0;}
+                    Label{text:"Входящий звук";} Field{value<=>root.key1;}
+                    Label{text:"Удерживать для речи";} Field{value<=>root.key2;}
+                    Label{text:"Ответить";} Field{value<=>root.key3;}
+                    Label{text:"Завершить";} Field{value<=>root.key4;}
+                    Label{text:"Показать окно";} Field{value<=>root.key5;}
+                    Label{text:"Остановить показ";} Field{value<=>root.key6;}
+
+                    Button{title:"Сохранить";green:true;clicked=>{root.act("save-keys");}}
+                }
+                if root.panel=="new-room" || root.panel=="conference" || root.panel=="room-invite" || root.panel=="call-invite":VerticalLayout{spacing:6px;
+                    if root.panel=="new-room":Field{hint:"Название группы";value<=>root.room-name;}
+                    if root.panel=="new-room":HorizontalLayout{spacing:8px;
+                        Face{avatar:root.temporary;initial:"Г";dot:false;}
+                        Button{title:"Выбрать фото";clicked=>{root.act("picture");}}
+                    }
+                    Label{text:"До 8 человек вместе с вами. Для полной связи все участники должны добавить друг друга в контакты.";wrap:word-wrap;}
+                    if root.choices.length==0:Label{text:"Нет доступных друзей.";color:#bb3f55;}
+                    for b in root.choices:Button{title:(b.badge==""?"＋  ":"✓  ")+b.who;green:b.badge!="";clicked=>{root.act("pick/"+b.id);}}
+                    Button{title:root.panel=="new-room"?"Создать":root.panel=="conference"?"Позвонить":"Пригласить";enabled:root.choices.length>0;green:true;clicked=>{root.act("group-apply");}}
+                }
+                if root.panel=="room":VerticalLayout{spacing:9px;
+                    Label{text:root.roster;wrap:word-wrap;}
+                    if root.owner:Button{title:"Пригласить друзей";clicked=>{root.act("room-invite");}}
+                    Button{title:"Выйти из группы";berry:true;clicked=>{root.act("leave");}}
+                }
+                if root.panel=="room" || root.panel=="key":HorizontalLayout{spacing:5px;
+                    Button{title:root.favorite?"Открепить":"Закрепить";clicked=>{root.act("pin");}}
+                    Button{title:root.quiet?"Вкл. уведомления":"Без уведомлений";clicked=>{root.act("quiet");}}
+                }
                 if root.panel=="settings":VerticalLayout{spacing:4px;
                     Check{caption:"Сохранять историю после доставки";value<=>root.keep;}
                     Check{caption:"Звуки сообщений и звонков";value<=>root.beep;}
@@ -466,6 +591,7 @@ export component Main inherits Window {
                     Button{title:"Сохранить";green:true;clicked=>{root.act("apply");}}
                 }
                 if root.panel=="profile":VerticalLayout{spacing:12px;
+                    ComboBox{model:["В сети","Не беспокоить","Не в сети · отключить связь"];current-index<=>root.presence;}
                     VerticalLayout {spacing:7px;
                         Face{cross-axis-self-alignment:center;avatar:root.temporary;me:true;dot:false;width:64px;height:64px;}
                         Button{title:"Выбрать фото";clicked=>{root.act("picture");}}
@@ -507,7 +633,7 @@ export component Main inherits Window {
                 if root.panel=="about":VerticalLayout{spacing:11px;
                     Button{title:"Проверить файл обновления";clicked=>{root.act("verify-package");}}
                     Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:75px;height:75px;}
-                    Label{wrap:word-wrap;text:"PeerTalk 0.2.0  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
+                    Label{wrap:word-wrap;text:"PeerTalk 0.3.0  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
                     Label{text:"Переписка и звонки идут через зашифрованное соединение между устройствами. Для доставки оба приложения должны быть открыты.";wrap:word-wrap;}
                     Label{text:"При прямой связи собеседнику виден ваш IP. Службы поиска и ретрансляторы видят сетевые метаданные. Локальный поиск публикует ID в вашей сети.";wrap:word-wrap;color:#68765c;}
                     Button{title:"Настройки сети";clicked=>{root.act("settings");}}
@@ -523,6 +649,9 @@ export component Main inherits Window {
             }
         }
     }
+    }
+    if root.has-drop:Rectangle{background:#e5f5ccdf;border-color:#7d9f4b;border-width:3px;
+        Label{text:"Отпустите файл для отправки";horizontal-alignment:center;font-size:19px;font-weight:600;}
     }
     if root.note!="":Rectangle{width:min(540px,parent.width - 40px);height:max(42px,notice.preferred-height + 18px);y:root.ready && root.panel==""?max(4px,root.height - self.height - (root.tall?152px:105px)):parent.height - self.height - 38px;background:#3c512ef7;border-radius:6px;
         notice:=Text{width:parent.width - 24px;text:root.note;color:white;wrap:word-wrap;horizontal-alignment:center;vertical-alignment:center;}

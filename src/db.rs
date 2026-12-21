@@ -1,6 +1,9 @@
+#[path = "room.rs"]
+mod room;
 use crate::vault::*;
 use anyhow::{Context, Result, ensure};
 use iroh::EndpointId;
+pub use room::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,6 +18,9 @@ pub const MAX_TEXT: usize = 8192;
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Profile {
+    pub audio: crate::sound::Options,
+    pub prefs: BTreeMap<String, ChatPrefs>,
+    pub presence: u8,
     pub name: String,
     pub avatar: String,
     pub history: bool,
@@ -33,6 +39,9 @@ impl Default for Profile {
     fn default() -> Self {
         Self {
             name: "Мой профиль".into(),
+            audio: Default::default(),
+            prefs: Default::default(),
+            presence: 0,
             avatar: String::new(),
             history: true,
             sound: true,
@@ -107,6 +116,12 @@ pub struct Contact {
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Body {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub room: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
     pub uid: String,
     pub text: String,
     pub rev: u32,
@@ -198,6 +213,7 @@ pub struct Db {
     pub dir: PathBuf,
     pub keys: Keys,
     pub profile: Profile,
+    pub rooms: BTreeMap<String, Room>,
     pub contacts: BTreeMap<String, Contact>,
     sql: Connection,
     _lock: fs::File,
@@ -219,6 +235,7 @@ impl Db {
             "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;
    CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, data BLOB NOT NULL);",
         )?;
+        let mut rooms = BTreeMap::new();
         let mut contacts = BTreeMap::new();
         let mut profile = Profile::default();
         {
@@ -229,6 +246,8 @@ impl Db {
                 let data = open(&keys.key, &id, &row.get::<_, Vec<u8>>(1)?)?;
                 if id == "me" {
                     profile = serde_json::from_slice(&data)?
+                } else if id.strip_prefix("g-").is_some_and(valid_uid) {
+                    rooms.insert(id, serde_json::from_slice(&data)?);
                 } else {
                     parse(&id)?;
                     let mut contact: Contact = serde_json::from_slice(&data)?;
@@ -282,6 +301,7 @@ impl Db {
             keys,
             profile,
             contacts,
+            rooms,
             sql,
             _lock: lock,
             volatile,
@@ -450,13 +470,31 @@ impl Db {
         Ok(self
             .query(
                 id,
-                "(own=1 AND state=0) OR (own=0 AND state=1) ORDER BY rowid",
+                "((own=1 AND state=0) OR (own=0 AND state=1)) ORDER BY rowid",
                 1,
                 "",
             )?
             .pop())
     }
     pub fn record(&self, id: &str, b: &Body, own: bool, token: &str) -> Result<bool> {
+        if let Some(r) = self.rooms.get(id) {
+            let me = display(self.id());
+            ensure!(own && r.active(&me), "Вступите в группу");
+            let mut body = b.clone();
+            body.room = id.into();
+            body.author = me.clone();
+            body.targets = r
+                .members
+                .iter()
+                .filter(|k| **k != me && self.room_access(id, k))
+                .cloned()
+                .collect();
+            ensure!(
+                !body.targets.is_empty(),
+                "Дождитесь вступления друзей в группу."
+            );
+            return self.record_at(id, &body, own, token, chrono::Utc::now().timestamp());
+        }
         self.record_at(id, b, own, token, chrono::Utc::now().timestamp())
     }
     pub fn record_at(
@@ -468,7 +506,15 @@ impl Db {
         stamp: i64,
     ) -> Result<bool> {
         ensure!(
-            self.status(id) == Some(Status::Friend),
+            (b.room.is_empty()
+                && self.status(id) == Some(Status::Friend)
+                && b.author.is_empty()
+                && b.targets.is_empty())
+                || (b.room == id
+                    && self
+                        .rooms
+                        .get(id)
+                        .is_some_and(|r| r.active(&display(self.id())) && r.active(&b.author))),
             "Сначала добавьте собеседника в контакты"
         );
         b.check()?;

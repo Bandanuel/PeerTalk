@@ -52,7 +52,7 @@ pub fn camera(
    let reader=m.CreateFrameReaderWithSubtypeAndSizeAsync(&source,&MediaEncodingSubtypes::Bgra8()?,BitmapSize{Width:W,Height:H})?.join()?;
    ensure!(reader.StartAsync()?.join()?==MediaFrameReaderStartStatus::Success,"Ошибка камеры");
    let buf=Buffer::Create(W*H*4)?;let mut data=vec![0;(W*H*4)as usize];
-   while c.sound.video_allowed(&id,&nonce){
+   while c.sound.video_allowed(&id,&nonce)&&c.sound.camera.load(std::sync::atomic::Ordering::Relaxed)&&conn.close_reason().is_none(){
     std::thread::sleep(Duration::from_millis(100));
     let Ok(frame)=reader.TryAcquireLatestFrame() else{continue};
     let bitmap=frame.VideoMediaFrame()?.SoftwareBitmap()?;
@@ -62,7 +62,7 @@ pub fn camera(
     let mut rgb=Vec::with_capacity((W*H*3)as usize);
     for pixel in data.chunks_exact(4){rgb.extend([pixel[2],pixel[1],pixel[0]]);}
     let jpeg=jpg(&rgb)?;
-    if jpeg.len()>MAX||!c.sound.video_allowed(&id,&nonce){continue}
+    if jpeg.len()>MAX||!c.sound.camera.load(std::sync::atomic::Ordering::Relaxed)||!c.sound.video_allowed(&id,&nonce){continue}
     handle.block_on(async{
      tokio::time::timeout(Duration::from_secs(2),async{
       let mut stream=conn.open_uni().await?;
@@ -82,12 +82,41 @@ pub async fn incoming(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
     loop {
         let mut stream = conn.accept_uni().await?;
         let mut nonce = [0; 8];
-        tokio::time::timeout(Duration::from_secs(4), stream.read_exact(&mut nonce)).await??;
-        if !c.sound.video_allowed(id, &nonce) || last.elapsed() < Duration::from_millis(67) {
+        // One reset or overdue frame must not tear down the audio and chat transport.
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(4), stream.read_exact(&mut nonce)).await,
+            Ok(Ok(_))
+        ) {
             continue;
         }
-        let data = tokio::time::timeout(Duration::from_secs(4), stream.read_to_end(MAX)).await??;
+        let sharing = c.sound.incoming_screen(id, &nonce);
+        let camera = c.sound.video_allowed(id, &nonce);
+        if !(sharing || camera)
+            || last.elapsed() < Duration::from_millis(if sharing { 20 } else { 65 })
+        {
+            continue;
+        }
+        let Ok(Ok(data)) = tokio::time::timeout(
+            Duration::from_secs(3),
+            stream.read_to_end(crate::screen::MAX + 4),
+        )
+        .await
+        else {
+            continue;
+        };
         last = std::time::Instant::now();
+        if let Some(data) = data.strip_prefix(b"PTSC") {
+            if sharing
+                && let Ok(pixels) = crate::screen::decode(data)
+                && c.sound.incoming_screen(id, &nonce)
+            {
+                *c.sound.latest.lock().unwrap() = Some(pixels);
+            }
+            continue;
+        }
+        if !camera {
+            continue;
+        }
         if let Ok(rgb) = read_jpg(&data) {
             (c.emit)(Event::Video(rgb))
         }

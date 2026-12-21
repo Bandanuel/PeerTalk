@@ -1,7 +1,11 @@
 #![windows_subsystem = "windows"]
+mod conversation;
 mod db;
+mod keys;
 mod net;
+mod screen;
 mod sound;
+use slint::Model;
 mod vault;
 mod video;
 mod win;
@@ -219,6 +223,12 @@ fn profile_dir(root: &Path) -> Result<PathBuf> {
     Ok(root.join(s))
 }
 struct Ui {
+    talk: RefCell<Option<Talk>>,
+    sources: RefCell<Vec<screen::Target>>,
+    preview_token: Cell<usize>,
+    last_cards: Cell<Option<Instant>>,
+    faces: RefCell<std::collections::HashMap<(String, String), Image>>,
+    pending_drop: RefCell<Option<PathBuf>>,
     core: Shared,
     weak: slint::Weak<Main>,
     selected: RefCell<String>,
@@ -304,7 +314,8 @@ impl Ui {
         if u.get_panel() == "diagnostic" {
             u.set_diagnostic(core.diagnostics(&selected).into());
         }
-        u.set_can_call(core.online(&selected).is_some());
+        u.set_can_call(core.mesh(&selected));
+        u.set_room(selected.starts_with("g-"));
         u.set_detail(core.peer_status(&selected).into());
         let connected = core.connected(&selected);
         let net = core.network.lock().unwrap().clone();
@@ -336,6 +347,13 @@ impl Ui {
         );
         let db = core.db();
         let p = &db.profile;
+        if p.presence == 2 {
+            u.set_network("Не в сети".into());
+        } else if p.presence == 1 && selected.is_empty() {
+            u.set_network("Не беспокоить".into());
+        }
+        u.set_quiet(p.prefs.get(&selected).is_some_and(|v| v.quiet));
+        u.set_favorite(p.prefs.get(&selected).is_some_and(|v| v.pinned));
         let me = display(db.id());
         u.set_me(p.name.clone().into());
         u.set_my_id(me.clone().into());
@@ -345,7 +363,10 @@ impl Ui {
         let mut peers = vec![];
         let filter = u.get_lookup().to_lowercase();
         let mut current = Buddy::default();
-        let read = focus && db.status(&selected) == Some(Status::Friend) && db.read(&selected)? > 0;
+        let read = focus
+            && (db.status(&selected) == Some(Status::Friend)
+                || db.rooms.get(&selected).is_some_and(|r| r.active(&me)))
+            && db.read(&selected)? > 0;
         for (id, c) in &db.contacts {
             if c.status == Status::Removed {
                 continue;
@@ -376,6 +397,7 @@ impl Ui {
                 {
                     "Печатает…"
                 }
+                Status::Friend if conn.as_ref().is_some_and(|l| l.dnd) => "Не беспокоить",
                 Status::Friend if online => "В сети",
                 Status::Friend => core.peer_status(id),
             };
@@ -427,15 +449,102 @@ impl Ui {
             {
                 continue;
             }
-            if status == 2 && sub != "Печатает…" {
+            if status == 2 && sub != "Печатает…" && sub != "Не беспокоить" {
                 if let Some(e) = db.history(id, 1, "")?.first() {
                     b.sub = short(&e.body.summary(), 36).into()
                 }
             }
             peers.push(b);
         }
+        for (id, r) in &db.rooms {
+            if r.left.contains(&me) {
+                continue;
+            }
+            let joined = r.active(&me);
+            let unread = db.count(id, false, 0)?;
+            let online = joined
+                && r.members
+                    .iter()
+                    .any(|k| db.room_access(id, k) && core.mesh(k));
+            let sub = if joined {
+                format!("Группа · {} из {}", r.joined.len(), r.members.len())
+            } else {
+                format!("Приглашает {}", db.label(&r.owner))
+            };
+            let b = Buddy {
+                id: id.into(),
+                who: r.name.clone().into(),
+                sub: sub.into(),
+                pic: avatar(&r.avatar),
+                initial: short(&r.name, 1).to_uppercase().into(),
+                online,
+                status: if joined { 8 } else { 9 },
+                badge: if !joined {
+                    "+".into()
+                } else if unread > 0 {
+                    unread.to_string().into()
+                } else {
+                    Default::default()
+                },
+            };
+            if selected == *id {
+                wait_for_focus = unread > 0 && joined;
+                current = b.clone();
+                u.set_can_call(online);
+                u.set_owner(r.owner == me && joined);
+                u.set_network(
+                    if online {
+                        "Группа · QUIC"
+                    } else {
+                        "Группа · ожидание связи"
+                    }
+                    .into(),
+                );
+                u.set_running(online);
+                u.set_roster(
+                    r.members
+                        .iter()
+                        .map(|k| {
+                            format!(
+                                "{} · {}",
+                                db.label(k),
+                                if r.left.contains(k) {
+                                    "вышел"
+                                } else if *k == me {
+                                    "вы"
+                                } else if !db.contacts.contains_key(k) {
+                                    "нет в контактах"
+                                } else if !r.active(k) {
+                                    "приглашён"
+                                } else if core.mesh(k) {
+                                    "в сети"
+                                } else {
+                                    "нет связи"
+                                }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .into(),
+                );
+            }
+            if r.name.to_lowercase().contains(&filter) {
+                peers.push(b)
+            }
+        }
+        for b in &mut peers {
+            if let Some(pref) = p.prefs.get(b.id.as_str()) {
+                if pref.pinned {
+                    b.who = format!("★ {}", b.who).into();
+                }
+                if pref.quiet {
+                    b.sub = format!("Тихо · {}", b.sub).into();
+                }
+            }
+        }
         peers.sort_by_key(|b| {
             (
+                !p.prefs.get(b.id.as_str()).is_some_and(|v| v.pinned),
                 b.status == 3,
                 b.badge.is_empty(),
                 b.status != 1,
@@ -481,6 +590,9 @@ impl Ui {
                 String::new()
             };
             let mut info = stamp.format("%H:%M").to_string();
+            if !b.room.is_empty() && !e.own {
+                info = format!("{} · {}", db.label(&b.author), info);
+            }
             if b.rev > 0 && !b.deleted {
                 info.push_str(" · изм.")
             }
@@ -531,11 +643,7 @@ impl Ui {
             });
         }
         if let Some((id, stage, video)) = core.sound.info() {
-            let name = db
-                .contacts
-                .get(&id)
-                .map(|c| short(&c.name, 18))
-                .unwrap_or_default();
+            let name = short(&db.label(&id), 18);
             let what = match (stage, video) {
                 (1, _) => "Вызов…",
                 (2, true) => "Входящий видеозвонок",
@@ -587,8 +695,18 @@ impl Ui {
         }
         self.alert_time.set(Some(Instant::now()));
         let p = self.core.db().profile.clone();
+        if p.presence != 0 {
+            return;
+        }
         if p.sound {
-            win::beep()
+            if self.core.sound.info().is_some_and(|v| v.1 == 3) {
+                self.core
+                    .sound
+                    .chime
+                    .store(6, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                sound::tone(p.audio.clone(), text.as_str() == "Входящий звонок");
+            }
         }
         if p.notifications && !win::active() {
             self.toast.set_text(text);
@@ -818,12 +936,32 @@ impl Ui {
             return Ok(());
         }
         match key {
-            "dismiss"=>{self.pending_backup.lock().unwrap().take();self.clipboard_image.borrow_mut().take();self.confirm_action.borrow_mut().take();self.composer_focus();}
+            "voice"=>self.voice(),
+            "save-voice"|"test-mic"|"test-out"|"shortcuts"|"save-keys"=>self.save_audio(key)?,
+            "talk"=>{if let Some(t)=self.talk.borrow().as_ref(){t.show()?;t.window().set_minimized(false);}}
+            "new-room"|"conference"|"room-invite"|"call-invite"=>self.choices(key),
+            s if s.starts_with("pick/")=>{
+                let mut list=u.get_choices().iter().collect::<Vec<_>>();
+                if let Some(b)=list.iter_mut().find(|x|x.id.as_str()==&s[5..]){b.badge=if b.badge.is_empty(){"✓".into()}else{Default::default()};}
+                u.set_choices(model(list));
+            }
+            "group-apply"=>self.group_apply()?,
+            "key" if id.starts_with("g-")=>self.panel("room","Участники группы"),
+            "join"=>{c.db().room_action(&id,"join","")?;c.wake(&id);close();self.refresh()?;}
+            "leave"=>self.ask("leave","Выйти из группы","Новые сообщения больше не поступят. Вернуться по прежнему приглашению нельзя. Локальные копии у других участников сохранятся."),
+            "pin"|"quiet"=>{let mut db=c.db();let mut p=db.profile.clone();let f=p.prefs.entry(id).or_default();
+                if key=="pin"{f.pinned=!f.pinned}else{f.quiet=!f.quiet}
+                db.configure(p)?;drop(db);self.refresh()?;}
+            "dismiss"=>{c.sound.test.store(false,std::sync::atomic::Ordering::Relaxed);self.pending_drop.borrow_mut().take();self.pending_backup.lock().unwrap().take();self.clipboard_image.borrow_mut().take();self.confirm_action.borrow_mut().take();self.composer_focus();}
             "confirm" if u.get_panel()=="confirm"=>{
                 let (target,action)=self.confirm_action.borrow_mut().take().context("Повторите действие.")?;
                 ensure!(target==id,"Выберите исходный чат и повторите действие.");
                 close();
                 match action {
+                    "leave"=>{c.db().room_action(&id,"leave","")?;c.wake(&id);if c.sound.info().is_some_and(|v|v.0==id){c.sound.end(c)}self.select(String::new())?;}
+                    "drop"=>{let path=self.pending_drop.borrow_mut().take().context("Нет файла")?;
+                        let file=fs::File::open(&path)?;let size=file.metadata()?.len();ensure!(size<=MAX_FILE,"Максимум 32 МиБ");
+                        self.attach(id,path.file_name().unwrap_or_default().to_string_lossy().into(),size,file);}
                     "delete"=>{let (uid,mine)=self.picked.borrow().clone();self.item(&uid,mine,"confirmed-delete")?;},
                     "block"=>c.update(&id,Status::Blocked)?,
                     "remove"=>{ensure!(!c.sound.recording(),"Завершите запись перед удалением.");c.update(&id,Status::Removed)?;self.select(String::new())?;},
@@ -867,7 +1005,7 @@ impl Ui {
                 c.sound.end(c);
                 slint::quit_event_loop()?;
             }
-            "hide" => u.hide()?,
+            "hide" => {c.sound.test.store(false,std::sync::atomic::Ordering::Relaxed);u.hide()?},
             "add" => {
                 u.set_code("".into());
                 self.panel("add", "Новый контакт")
@@ -895,7 +1033,7 @@ impl Ui {
             }
             "profile" => {
                 let p = c.db().profile.clone();
-                u.set_nick(p.name.into());
+                u.set_presence(p.presence.into());u.set_nick(p.name.into());
                 u.set_temporary(avatar(&p.avatar));
                 *self.my_pic.borrow_mut() = p.avatar;
                 self.panel("profile", "Мой профиль")
@@ -922,10 +1060,14 @@ impl Ui {
             }
             "save" => {
                 let mut p = c.db().profile.clone();
+                p.presence=u.get_presence().clamp(0,2) as u8;
                 p.name = u.get_nick().trim().to_string();
                 p.avatar = self.my_pic.borrow().clone();
                 c.db().configure(p)?;
                 close();
+                if u.get_presence()==2{c.sound.end(c);}
+                if u.get_presence()!=2{c.retry();}
+                c.presence.notify_one();
                 let ids: Vec<String> = c.links.lock().unwrap().keys().cloned().collect();
                 for id in ids {
                     c.drop_peer(&id);
@@ -1190,6 +1332,7 @@ fn run() -> Result<()> {
     let weak = u.as_weak();
     let core = Core::new(db, move |event| {
         let _ = weak.upgrade_in_event_loop(move |u| match event {
+            Event::Shortcut(i) => u.invoke_act(format!("hot/{i}").into()),
             Event::Refresh => u.invoke_refresh(),
             Event::Error(s) => show_error(&u, &s),
             Event::Alert(s) => u.invoke_alert(s.into()),
@@ -1206,6 +1349,12 @@ fn run() -> Result<()> {
         });
     });
     let app = Rc::new(Ui {
+        talk: Default::default(),
+        sources: Default::default(),
+        preview_token: Default::default(),
+        faces: Default::default(),
+        last_cards: Default::default(),
+        pending_drop: Default::default(),
         weak: u.as_weak(),
         core: core.clone(),
         selected: Default::default(),
@@ -1237,7 +1386,13 @@ fn run() -> Result<()> {
         a.report(a.refresh())
     });
     let a = app.clone();
-    u.on_act(move |key| a.report(a.act(key.as_str())));
+    u.on_act(move |key| {
+        if let Some(i) = key.strip_prefix("hot/").and_then(|v| v.parse().ok()) {
+            a.shortcut(i)
+        } else {
+            a.report(a.act(key.as_str()))
+        }
+    });
     let a = app.clone();
     u.on_select(move |id| a.report(a.select(id.to_string())));
     let a = app.clone();
@@ -1311,24 +1466,46 @@ fn run() -> Result<()> {
     });
     let c = core.clone();
     u.window().on_close_requested(move || {
+        c.sound
+            .test
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         if !c.db().profile.tray {
             let _ = slint::quit_event_loop();
         }
         slint::CloseRequestResponse::HideWindow
     });
     let cc = core.clone();
+    let (shutdown, mut done) = tokio::sync::oneshot::channel::<()>();
     let endpoint = rt.spawn(async move {
+        let mut ep: Option<iroh::Endpoint> = None;
         loop {
-            match net::start(cc.clone()).await {
-                Ok(ep) => break Some(ep),
-                Err(e) => {
-                    if cc.network.lock().unwrap().as_str() != "Ошибка сети" {
-                        cc.notice(e.to_string());
+            let offline = cc.db().profile.presence == 2;
+            if offline {
+                if let Some(e) = ep.take() {
+                    e.close().await;
+                }
+                cc.routing.pause();
+                cc.state("Не в сети");
+            } else if ep.is_none() {
+                match net::start(cc.clone()).await {
+                    Ok(e) => {
+                        ep = Some(e);
+                        cc.retry();
                     }
-                    cc.state("Ошибка сети");
-                    cc.wait_retry().await;
+                    Err(e) => {
+                        cc.notice(e.to_string());
+                        cc.state("Ошибка сети");
+                    }
                 }
             }
+            tokio::select! {
+                _=&mut done=>break,
+                _=cc.presence.notified()=>(),
+                _=cc.wait_retry(),if ep.is_none()=>()
+            }
+        }
+        if let Some(e) = ep {
+            e.close().await;
         }
     });
     let detail_timer = Timer::default();
@@ -1348,16 +1525,70 @@ fn run() -> Result<()> {
     });
     u.show()?;
     app.refresh()?;
+    let media_timer = Rc::new(Timer::default());
+    let timer = Rc::downgrade(&media_timer);
+    let a = app.clone();
+    let mut hotkeys = keys::Keys::start(core.clone())?;
+    let mut fast = false;
+    media_timer.start(TimerMode::Repeated, Duration::from_millis(300), move || {
+        let stage = a.window().get_stage();
+        let active = stage > 0 || a.talk.borrow().is_some() || a.window().get_panel() == "voice";
+        if active != fast {
+            fast = active;
+            if let Some(timer) = timer.upgrade() {
+                timer.set_interval(Duration::from_millis(if active { 32 } else { 300 }));
+            }
+        }
+        let o = a.core.db().profile.audio.clone();
+        hotkeys.tick(&a.core, &o, stage);
+        if active {
+            a.report(a.tick());
+        }
+    });
+    {
+        use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+        let a = app.clone();
+        u.window().on_winit_window_event(move |_, event| {
+            let u = a.window();
+            match event {
+                WindowEvent::HoveredFile(_) => {
+                    u.set_has_drop(u.get_panel().is_empty() && matches!(u.get_peer().status, 2 | 8))
+                }
+                WindowEvent::HoveredFileCancelled => u.set_has_drop(false),
+                WindowEvent::DroppedFile(path) => {
+                    u.set_has_drop(false);
+                    if u.get_panel().is_empty()
+                        && matches!(u.get_peer().status, 2 | 8)
+                        && path.is_file()
+                    {
+                        a.pending_drop.replace(Some(path.clone()));
+                        a.ask(
+                            "drop",
+                            "Отправить файл",
+                            &format!(
+                                "Передать файл «{}» в этот чат?",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                        );
+                    }
+                }
+                _ => (),
+            }
+            EventResult::Propagate
+        });
+    }
 
     #[cfg(feature = "ui-audit")]
     let _driver = audit_dir.map(|dir| audit::driver(dir, app.clone()));
     slint::run_event_loop_until_quit()?;
     core.sound.end(&core);
     core.sound.stop(false);
+    let _ = shutdown.send(());
+    core.sound
+        .test
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     rt.block_on(async {
-        if let Ok(Ok(Some(ep))) = tokio::time::timeout(Duration::from_secs(2), endpoint).await {
-            let _ = tokio::time::timeout(Duration::from_secs(2), ep.close()).await;
-        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), endpoint).await;
     });
     Ok(())
 }
@@ -1372,3 +1603,6 @@ fn main() {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mesh_tests;

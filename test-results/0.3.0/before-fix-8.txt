@@ -1,0 +1,18 @@
+Run default network
+PASS authenticated edges 28
+chat {"WS": 41.57, "PrivateBytes": 13.61, "PrivateWS": 11.53, "Peak": 46.98, "CPU_pct_one_core": 0.39, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+TimeoutError: UI state did not converge
+
+Run LAN only
+PASS authenticated edges 28
+chat {"WS": 40.75, "PrivateBytes": 11.26, "PrivateWS": 9.85, "Peak": 41.39, "CPU_pct_one_core": 3.48, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+QUIC links before dial [6, 6, 6, 6, 6, 6, 6, 0]
+peer 0 {'mesh': 6, 'members': 8, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 1 {'mesh': 6, 'members': 8, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 2 {'mesh': 6, 'members': 8, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 3 {'mesh': 6, 'members': 8, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 4 {'mesh': 6, 'members': 8, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 5 {'mesh': 7, 'members': 8, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 6 {'mesh': 6, 'members': 8, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+peer 7 {'mesh': 0, 'members': 8, 'stage': 0, 'cards': 0, 'received': 0, 'problem': '', 'note': ''}
+TimeoutError: UI state did not converge

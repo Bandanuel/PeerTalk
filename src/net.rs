@@ -24,6 +24,7 @@ mod sync;
 #[path = "tcp.rs"]
 mod tcp;
 use routes::*;
+pub const MESH: &[u8] = b"peertalk/3";
 const ALPN: &[u8] = b"peertalk/2";
 const LEGACY: &[u8] = b"peertalk/1";
 const HEADER: usize = 65536;
@@ -31,6 +32,8 @@ const HEADER: usize = 65536;
 #[serde(deny_unknown_fields)]
 enum Packet {
     Item(Body),
+    Roster(Roster),
+    Presence(bool),
     Read(String, u32),
     Ping,
 }
@@ -41,6 +44,8 @@ enum Reply {
 }
 #[derive(Clone)]
 pub struct Link {
+    pub dnd: bool,
+    pub grants: Arc<Mutex<HashSet<String>>>,
     pub conn: Connection,
     outbound: bool,
     notify: Arc<Notify>,
@@ -48,6 +53,7 @@ pub struct Link {
 }
 pub enum Event {
     Video(Vec<u8>),
+    Shortcut(usize),
     Refresh,
     Alert(&'static str),
     Error(String),
@@ -65,6 +71,7 @@ pub struct Core {
     diag: PathBuf,
     logs: Mutex<()>,
     connecting: Mutex<HashSet<String>>,
+    pub presence: Notify,
     pub sound: Audio,
     pub emit: Box<dyn Fn(Event) + Send + Sync>,
     pub routes: Mutex<HashMap<String, EndpointAddr>>,
@@ -74,6 +81,7 @@ pub type Shared = Arc<Core>;
 impl Core {
     pub fn new(db: Db, emit: impl Fn(Event) + Send + Sync + 'static) -> Shared {
         Arc::new(Self {
+            presence: Notify::new(),
             mode: db.profile.clone(),
             routing: Routing::default(),
             tcp: Default::default(),
@@ -133,8 +141,8 @@ impl Core {
     }
     pub fn cancel(&self, id: &str, uid: &str) -> Result<()> {
         self.db().cancel_attachment(id, uid)?;
-        if let Some((current, _, signal)) = self.transfers.lock().unwrap().get(id) {
-            if current == uid {
+        for (key, (current, _, signal)) in self.transfers.lock().unwrap().iter() {
+            if (key == id || id.starts_with("g-")) && current == uid {
                 signal.notify_one();
             }
         }
@@ -150,7 +158,16 @@ impl Core {
         *self.network.lock().unwrap() = s.into();
         (self.emit)(Event::Network(s.into()))
     }
+    pub fn mesh(&self, id: &str) -> bool {
+        self.online(id).is_some_and(|v| v.conn.alpn() == MESH)
+    }
     pub fn wake(&self, id: &str) {
+        if id.starts_with("g-") {
+            for l in self.links.lock().unwrap().values() {
+                l.notify.notify_one()
+            }
+            return;
+        }
         if let Some(t) = self.tcp.lock().unwrap().get(id) {
             t.wake.notify_one();
         }
@@ -200,6 +217,9 @@ impl Core {
             }
             db.change(id, status)?;
         }
+        if matches!(status, Status::Blocked | Status::Removed) {
+            self.sound.revoke(self, id);
+        }
         self.drop_peer(id);
         self.wake(id);
         self.changed();
@@ -244,8 +264,11 @@ pub fn builder(db: &Db) -> Result<iroh::endpoint::Builder> {
     if p.lan {
         b = b.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
     }
-    Ok(b.secret_key(db.keys.secret.clone())
-        .alpns(vec![ALPN.to_vec(), LEGACY.to_vec()]))
+    Ok(b.secret_key(db.keys.secret.clone()).alpns(vec![
+        MESH.to_vec(),
+        ALPN.to_vec(),
+        LEGACY.to_vec(),
+    ]))
 }
 pub fn relay_status(
     connected: bool,
@@ -409,12 +432,16 @@ fn check_profile(name: &str, avatar: &str) -> Result<()> {
 }
 async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
     let id = display(conn.remote_id());
-    if conn.alpn() != ALPN {
+    if conn.alpn() != ALPN && conn.alpn() != MESH {
         c.routing.incompatible(&id);
         if c.db().contacts.contains_key(&id) {
             c.changed();
         }
         conn.close(2u32.into(), b"PeerTalk 0.2 required");
+        return Ok(());
+    }
+    if c.db().profile.presence == 2 {
+        conn.close(0u32.into(), b"offline");
         return Ok(());
     }
     if c.db().status(&id) == Some(Status::Blocked) {
@@ -465,6 +492,8 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
         links.insert(
             id.clone(),
             Link {
+                dnd: false,
+                grants: Default::default(),
                 conn: conn.clone(),
                 outbound,
                 notify: notify.clone(),
@@ -507,8 +536,18 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
 }
 async fn datagrams(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
     let mut last = None;
+    let mut since = Instant::now();
+    let mut count = 0u32;
     loop {
         let b = conn.read_datagram().await?;
+        if since.elapsed() >= Duration::from_secs(1) {
+            since = Instant::now();
+            count = 0
+        }
+        count = count.saturating_add(1);
+        if count > 180 {
+            continue;
+        }
         if b.as_ref() == [1] {
             if last.is_none_or(|t: Instant| t.elapsed() > Duration::from_millis(700)) {
                 last = Some(Instant::now());
@@ -544,7 +583,14 @@ async fn transmit(
     r: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> Result<()> {
     let data = match &e {
-        Some(e) if e.own => Packet::Item(e.body.clone()),
+        Some(e) if e.own => {
+            let mut b = e.body.clone();
+            b.targets.clear();
+            if !b.room.is_empty() {
+                ensure!(c.db().room_access(&b.room, id), "Состав группы изменился");
+            }
+            Packet::Item(b)
+        }
         Some(e) => Packet::Read(e.body.uid.clone(), e.body.rev),
         None => Packet::Ping,
     };
@@ -566,25 +612,100 @@ async fn transmit(
     }
     ensure!(matches!(reply, Reply::Ok), "Нет подтверждения");
     if let Some(e) = e {
-        c.db().ack(
-            id,
-            &e.body.uid,
-            e.body.rev,
-            e.own,
-            if e.own { 1 } else { 2 },
-        )?;
+        if !e.body.room.is_empty() {
+            c.db().group_ack(id, &e.body)?;
+        } else {
+            c.db().ack(
+                id,
+                &e.body.uid,
+                e.body.rev,
+                e.own,
+                if e.own { 1 } else { 2 },
+            )?;
+        }
         c.changed()
     }
     Ok(())
 }
 async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) -> Result<()> {
+    let mut ads = HashMap::new();
+    let mut presence = None;
     let mut refresh = Instant::now();
     loop {
         if refresh.elapsed() >= Duration::from_secs(15) {
             c.remember(id, conn);
             refresh = Instant::now();
         }
-        let e = c.db().next(id)?;
+        let mut e = c.db().next(id)?;
+        if conn.alpn() == MESH {
+            let mode = c.db().profile.presence;
+            if presence != Some(mode) {
+                let env = Envelope {
+                    version: 2,
+                    from: display(c.db().id()),
+                    to: id.into(),
+                    stamp: 0,
+                    data: Packet::Presence(mode == 1),
+                };
+                timeout(Duration::from_secs(12), async {
+                    let (mut s, mut r) = conn.open_bi().await?;
+                    send(&mut s, &env).await?;
+                    s.finish()?;
+                    ensure!(
+                        matches!(recv::<Reply>(&mut r).await?, Reply::Ok),
+                        "Нет подтверждения статуса"
+                    );
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await??;
+                presence = Some(mode);
+            }
+            let (me, list) = {
+                let db = c.db();
+                let me = display(db.id());
+                let list = db
+                    .rooms
+                    .iter()
+                    .filter(|(_, r)| r.members.contains(id))
+                    .filter_map(|(gid, r)| {
+                        let local = r.roster(gid, &me, false);
+                        let stamp = (local.revision, local.state, r.joined.contains(id));
+                        if ads.get(gid) == Some(&stamp) {
+                            return None;
+                        }
+                        Some((r.roster(gid, &me, true), stamp))
+                    })
+                    .collect::<Vec<_>>();
+                (me, list)
+            };
+            for (ad, stamp) in list {
+                ads.insert(ad.id.clone(), stamp);
+                let env = Envelope {
+                    version: 2,
+                    from: me.clone(),
+                    to: id.into(),
+                    stamp: 0,
+                    data: Packet::Roster(ad),
+                };
+                timeout(Duration::from_secs(12), async {
+                    let (mut s, mut r) = conn.open_bi().await?;
+                    send(&mut s, &env).await?;
+                    s.finish()?;
+                    ensure!(
+                        matches!(recv::<Reply>(&mut r).await?, Reply::Ok),
+                        "Нет подтверждения группы"
+                    );
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await??;
+            }
+            if e.is_none() {
+                if let Some(link) = c.online(id) {
+                    let grants = link.grants.lock().unwrap().clone();
+                    e = c.db().next_room(id, &grants)?;
+                }
+            }
+        }
         if e.is_none() {
             tokio::select! {_=notify.notified()=>continue,_=sleep(Duration::from_secs(14))=>()}
         }
@@ -631,7 +752,15 @@ async fn transfer(
     c.changed();
     ensure!(
         c.db()
-            .get(id, &e.body.uid, true)?
+            .get(
+                if e.body.room.is_empty() {
+                    id
+                } else {
+                    &e.body.room
+                },
+                &e.body.uid,
+                true
+            )?
             .is_some_and(|m| m.state == 0 && m.token == e.token),
         "Отменено"
     );
@@ -654,6 +783,12 @@ async fn send_file(
     let mut f = tokio::fs::File::open(path).await?;
     let mut left = e.body.size;
     while left > 0 {
+        if !e.body.room.is_empty() {
+            ensure!(
+                c.db().room_access(&e.body.room, id),
+                "Участник вышел из группы"
+            );
+        }
         let n = left.min(CHUNK as u64);
         let mut buf = vec![0; n as usize + 40];
         f.read_exact(&mut buf).await?;
@@ -683,12 +818,22 @@ impl Drop for Partial {
 async fn receive(
     c: &Shared,
     id: &str,
-    b: Body,
+    mut b: Body,
     stamp: i64,
     s: &mut (impl tokio::io::AsyncWrite + Unpin),
     r: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> Result<()> {
     b.check()?;
+    let mut dest = id.to_string();
+    if !b.room.is_empty() {
+        ensure!(
+            b.author == id && b.targets.is_empty() && c.db().room_access(&b.room, id),
+            "Нет доступа к группе"
+        );
+        dest = b.room.clone();
+        b.uid = blake3::hash(format!("{id}/{}", b.uid).as_bytes()).to_hex()[..32].into();
+    }
+    let id = &dest;
     let mut token = String::new();
     let mut tmp = Partial(None);
     if !b.file.is_empty() {
@@ -718,7 +863,9 @@ async fn receive(
     let stored = c.db().record_at(id, &b, false, &token, stamp)?;
     if stored {
         tmp.0 = None;
-        (c.emit)(Event::Alert("Новое сообщение"));
+        if !c.db().quiet(id) {
+            (c.emit)(Event::Alert("Новое сообщение"));
+        }
         c.changed()
     }
     Ok(())
@@ -757,6 +904,47 @@ async fn process(
     );
     let busy = !matches!(env.data, Packet::Ping);
     match env.data {
+        Packet::Presence(dnd) => {
+            if let Some(link) = c.links.lock().unwrap().get_mut(id) {
+                if link.dnd != dnd {
+                    link.dnd = dnd;
+                    c.changed();
+                }
+            }
+        }
+        Packet::Roster(ad) => {
+            let link = c.online(id).context("Нет связи")?;
+            ensure!(link.conn.alpn() == MESH, "Нужен протокол 3");
+            let (changed, new, grant) = {
+                let mut db = c.db();
+                let new = !db.rooms.contains_key(&ad.id);
+                let changed = db.apply_roster(id, &ad)?;
+                if ad.state == 2 && changed {
+                    db.prune_room(&ad.id, id)?;
+                }
+                (changed, new, db.room_access(&ad.id, id) && ad.state == 1)
+            };
+            let mut g = link.grants.lock().unwrap();
+            if ad.state == 1
+                && (grant
+                    || c.db()
+                        .rooms
+                        .get(&ad.id)
+                        .is_some_and(|r| r.members.contains(id)))
+            {
+                g.insert(ad.id.clone());
+            } else {
+                g.remove(&ad.id);
+            }
+            drop(g);
+            if changed {
+                if new && !c.db().quiet(&ad.id) {
+                    (c.emit)(Event::Alert("Приглашение в группу"))
+                }
+                c.changed();
+                c.wake(&ad.id);
+            }
+        }
         Packet::Item(b) => {
             timeout(Duration::from_secs(300), receive(c, id, b, env.stamp, s, r)).await??
         }

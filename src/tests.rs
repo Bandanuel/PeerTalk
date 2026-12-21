@@ -301,3 +301,33 @@ fn signed_packages() -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn receipt_isolation() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("PeerTalk-receipts-{}", uid()));
+    let mut db = Db::load(&path)?;
+    let first = db.add(&display(iroh::SecretKey::from_bytes(&random()).public()))?;
+    let other = db.add(&display(iroh::SecretKey::from_bytes(&random()).public()))?;
+    db.change(&first, Status::Friend)?;
+    db.change(&other, Status::Friend)?;
+    let group = db.new_room("Group".into(), String::new(), vec![first.clone()])?;
+    let mut room = db.rooms[&group].clone();
+    room.joined.insert(first.clone());
+    db.write_room(&group, room)?;
+    let mut item = Body::new("Group message".into());
+    item.author = first.clone();
+    item.room = group.clone();
+    db.record_at(&group, &item, false, "", 0)?;
+    assert_eq!(db.read(&group)?, 1);
+    // A local group read must not be picked up by any private queue.
+    assert!(db.next(&other)?.is_none());
+    assert!(db.next(&first)?.is_none());
+    let private = Body::new("Private message".into());
+    db.record(&first, &private, false, "")?;
+    assert_eq!(db.read(&first)?, 1);
+    assert!(db.next(&other)?.is_none());
+    assert_eq!(db.next(&first)?.unwrap().body.uid, private.uid);
+    drop(db);
+    std::fs::remove_dir_all(path)?;
+    Ok(())
+}

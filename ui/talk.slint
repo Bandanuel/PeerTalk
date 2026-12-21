@@ -1,0 +1,125 @@
+import { Slider,ComboBox,ScrollView } from "std-widgets.slint";
+import { Label, Button, Face, Rule, Check } from "widgets.slint";
+export struct Speaker { id:string, name:string, pic:image, initial:string, status:string, speaking:bool, gain:int, self-user:bool, tint:color }
+export component Talk inherits Window{
+    title:"PeerTalk · Разговор";icon:@image-url("tray.png");background:#f7f9ef;
+    min-width:360px;min-height:315px;preferred-width:796px;preferred-height:548px;
+    default-font-family:"Segoe UI";default-font-size:14px;
+    in-out property <[Speaker]> cards;
+    in-out property <string> heading;
+    in-out property <bool> muted;
+    in-out property <bool> deaf;
+    in-out property <bool> camera;
+    in-out property <bool> video;
+    in-out property <bool> presenting;
+    in-out property <bool> viewing;
+    in-out property <bool> full;
+    in-out property <image> surface;
+    in-out property <image> webcam;
+    in-out property <string> message;
+    in-out property <bool> choosing;
+    in-out property <[string]> sources;
+    in-out property <int> target;
+    in-out property <int> quality:1;
+    in-out property <bool> loopback;
+    in-out property <bool> previewing;
+    in-out property <int> stage;
+    private property <int> cols:root.width<510px?min(2,max(1,root.cards.length)):root.cards.length>6?4:root.cards.length>4?3:min(2,max(1,root.cards.length));
+    private property <int> rows:max(1,ceil(root.cards.length / root.cols));
+    private property <int> selected:-1;
+    private property <string> selection;
+    private property <float> volume;
+    private property <bool> narrow:root.width<700px;
+    callback action(string,string,int);
+    function edit(index:int){
+        root.selected=index;root.selection=root.cards[index].id;root.volume=root.cards[index].gain;
+    }
+    FocusScope{init=>{self.focus();}key-pressed(e)=>{if e.text==Key.Escape{if root.full{root.action("full","",0);}else{root.selected=-1;}return accept;}reject}}
+    VerticalLayout{x:0px;y:0px;width:parent.width;height:parent.height;padding:root.full?0px:12px;spacing:8px;
+        if !root.full:HorizontalLayout{spacing:8px;height:32px;
+            Image{source:@image-url("logo.svg");width:30px;}
+            Label{text:root.heading;font-size:16px;font-weight:600;horizontal-stretch:1;}
+            if root.presenting:Label{text:"● Идёт показ";color:#ba3554;font-weight:600;}
+            Button{title:"Свернуть";flat:true;clicked=>{root.action("hide","",0);}}
+        }
+        if root.message!="" && !root.full:Label{text:root.message;color:#aa354c;height:21px;}
+        if root.viewing || root.presenting || root.choosing || (root.video && root.webcam.width>0):Rectangle{
+            vertical-stretch:3;min-height:60px;border-radius:8px;background:#233124;clip:true;
+            Image{width:parent.width;height:parent.height;source:root.viewing || root.presenting || root.choosing?root.surface:root.webcam;image-fit:contain;}
+            if !root.choosing:Button{width:148px;title:root.full?"Вернуться":"На весь экран";x:parent.width - self.width - 10px;y:10px;clicked=>{root.action("full","",0);}}
+        }
+        if root.choosing:ScrollView{min-height:135px;max-height:194px;horizontal-scrollbar-policy:always-off;
+            VerticalLayout{spacing:6px;padding-right:12px;
+                ComboBox{model:root.sources;current-index<=>root.target;enabled:!root.previewing;}
+                ComboBox{model:["480p · 12 кадров/с","720p · 15 кадров/с","720p · 30 кадров/с"];current-index<=>root.quality;enabled:!root.previewing;}
+                Check{caption:"Весь звук устройства Windows";value<=>root.loopback;}
+                Label{text:"Могут быть слышны уведомления и голоса собеседников.";wrap:word-wrap;font-size:12px;}
+                HorizontalLayout{spacing:5px;
+                    Button{title:root.previewing?"Сменить":"Предпросмотр";clicked=>{root.action("preview","",0);}}
+                    Button{title:"Показать";green:true;enabled:root.previewing && root.surface.width>0;clicked=>{root.action("broadcast","",0);}}
+                    Button{title:"Отмена";clicked=>{root.action("stop","",0);}}
+                }
+            }
+        }
+        if !root.choosing && !root.full && (!(root.presenting || root.viewing || root.webcam.width>0) || root.height>650px):ScrollView {
+            horizontal-scrollbar-policy:always-off;vertical-stretch:2;min-height:115px;
+            grid:=Rectangle{
+                width:parent.width - 12px;height:max(parent.height,root.rows * 114px);
+                for person[i] in root.cards:Rectangle{
+                    width:grid.width / root.cols - 8px;height:grid.height / root.rows - 8px;
+                    x:4px + (mod(i,root.cols) + (i>= (root.rows - 1)*root.cols ? (root.rows * root.cols - root.cards.length)/2 : 0))*grid.width/root.cols;
+                    y:4px + floor(i / root.cols) * grid.height / root.rows;
+                    border-radius:12px;background:person.tint;border-width:person.speaking?3px:1px;border-color:person.speaking?#649332:#becfac;
+                    VerticalLayout{alignment:center;spacing:4px;padding:8px;
+                        Face{avatar:person.pic;initial:person.initial;me:person.self-user;dot:false;width:min(76px,max(34px,parent.height - 64px));height:self.width;cross-axis-self-alignment:center;}
+                        Label{text:person.name;horizontal-alignment:center;font-size:15px;font-weight:600;}
+                        Label{text:person.status;horizontal-alignment:center;color:person.speaking?#426717:#59684b;font-size:12px;}
+                    }
+                    if !person.self-user:Button{flat:true;width:39px;title:"•••";x:parent.width - self.width - 4px;y:2px;clicked=>{root.edit(i);}}
+                    if !person.self-user:ContextMenuArea{Menu{
+                        MenuItem{title:"Громкость · "+person.gain+"%";activated=>{root.edit(i);}}
+                        MenuItem{title:person.gain==0?"Включить звук":"Заглушить";activated=>{root.action("volume",person.id,person.gain==0?100:0);}}
+                        MenuItem{title:"Сбросить до 100%";activated=>{root.action("volume",person.id,100);}}
+                        MenuItem{title:"Профиль";activated=>{root.action("profile",person.id,0);}}
+                        MenuItem{title:"Написать";activated=>{root.action("chat",person.id,0);}}
+                    }}
+                }
+            }
+        }
+        if !root.full && !root.choosing:VerticalLayout{spacing:6px;alignment:end;
+            if root.narrow && root.stage==3:HorizontalLayout{spacing:4px;
+                Button{title:"Чат";clicked=>{root.action("chat","",0);}}
+                Button{title:"Звук";clicked=>{root.action("settings","",0);}}
+                Button{title:root.video?(root.camera?"Камера выкл.":"Камера вкл."):"Пригласить";clicked=>{root.action(root.video?"camera":"invite","",0);}}
+            }
+            HorizontalLayout{spacing:5px;alignment:center;
+                if root.stage==2:Button{green:true;title:root.video?"Ответить с камерой":"Принять";clicked=>{root.action("answer","",0);}}
+                if root.stage==3:Button{berry:root.muted;icon:@image-url("mic.svg");hint:"Микрофон";title:root.narrow?"":root.muted?"Вкл.":"Микр.";clicked=>{root.action("mic","",0);}}
+                if root.stage==3:Button{berry:root.deaf;title:root.deaf?"Слушать":"Тишина";hint:"Отключить входящий звук";clicked=>{root.action("deaf","",0);}}
+                if root.stage==3 && !root.narrow:Button{title:root.video?(root.camera?"Камера выкл.":"Камера вкл."):"+ Друг";clicked=>{root.action(root.video?"camera":"invite","",0);}}
+                if root.stage==3:Button{green:!root.presenting;title:root.presenting?"Стоп":"Экран";enabled:!root.viewing;clicked=>{root.action(root.presenting?"stop":"screen","",0);}}
+                if root.stage==3 && !root.narrow:Button{icon:@image-url("gear.svg");hint:"Голос и видео";clicked=>{root.action("settings","",0);}}
+                if root.stage==3 && !root.narrow:Button{title:"Чат";clicked=>{root.action("chat","",0);}}
+                Button{berry:true;title:root.stage==2?"Отклонить":root.narrow?"Выйти":"Завершить";clicked=>{root.action("end","",0);}}
+            }
+        }
+    }
+    if root.selected>=0:Rectangle{background:#19301242;
+        TouchArea{clicked=>{root.selected=-1;}}
+        Rectangle{width:min(350px,root.width - 16px);height:196px;background:#fffefa;border-radius:10px;
+            VerticalLayout{padding:15px;spacing:9px;
+                Label{text:"Громкость участника   "+round(root.volume)+"%";font-weight:600;}
+                Slider{minimum:0;maximum:200;value<=>root.volume;changed(x)=>{root.action("volume",root.selection,round(x));}}
+                HorizontalLayout{spacing:8px;
+                    Button{title:"Заглушить";clicked=>{root.volume=0;root.action("volume",root.selection,0);}}
+                    Button{title:"100%";clicked=>{root.volume=100;root.action("volume",root.selection,100);}}
+                }
+                HorizontalLayout{spacing:6px;
+                    Button{title:"Профиль";clicked=>{root.action("profile",root.selection,0);root.selected=-1;}}
+                    Button{title:"Чат";clicked=>{root.action("chat",root.selection,0);root.selected=-1;}}
+                    Button{title:"Готово";green:true;clicked=>{root.selected=-1;}}
+                }
+            }
+        }
+    }
+}

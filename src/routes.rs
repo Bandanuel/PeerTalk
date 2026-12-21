@@ -34,6 +34,14 @@ fn backoff(failures: u8, jitter: u8) -> Duration {
     )
 }
 impl Routing {
+    pub fn pause(&self) {
+        self.dht.lock().unwrap().take();
+        self.addresses.lock().unwrap().take();
+        *self.ready.lock().unwrap() = false;
+        self.checks.lock().unwrap().clear();
+        *self.bootstrap_dns.lock().unwrap() = None;
+        *self.probe.lock().unwrap() = "остановлены";
+    }
     fn modify(&self, id: &str, f: impl FnOnce(&mut Attempt)) {
         let mut map = self.attempts.lock().unwrap();
         if map.len() < 320 || map.contains_key(id) {
@@ -224,7 +232,7 @@ impl Core {
             .sum::<usize>();
         let pending = db.contacts.values().filter(|x| x.sync.outstanding).count();
         let mut s = format!(
-            "PeerTalk {} · Windows · протокол 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}",
+            "PeerTalk {} · Windows · протокол 3 / 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}",
             env!("CARGO_PKG_VERSION"),
             if listener {
                 "приём включён"
@@ -354,6 +362,9 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                 }));
             }
             if let Ok(Ok(service)) = tokio::task::spawn_blocking(move || b.build()).await {
+                if ep.is_closed() {
+                    return;
+                }
                 if let Ok(list) = ep.address_lookup() {
                     list.add(service.clone());
                     *core.routing.dht.lock().unwrap() = Some(service);
@@ -570,9 +581,9 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 c.changed();
                 let direct = c.mode.direct_only || c.mode.lan_only;
                 let quic = async {
-                    let options =
-                        ConnectOptions::new().with_additional_alpns(vec![LEGACY.to_vec()]);
-                    let link = e.connect_with_opts(target, ALPN, options).await?.await?;
+                    let options = ConnectOptions::new()
+                        .with_additional_alpns(vec![ALPN.to_vec(), LEGACY.to_vec()]);
+                    let link = e.connect_with_opts(target, MESH, options).await?.await?;
                     ensure!(link.remote_id() == pk, "Ключ не совпал");
                     Ok::<_, anyhow::Error>(link)
                 };

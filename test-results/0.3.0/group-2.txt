@@ -1,0 +1,9 @@
+PASS authenticated edges 1
+chat {"WS": 40.42, "PrivateBytes": 12.03, "PrivateWS": 10.38, "Peak": 41.34, "CPU_pct_one_core": 0.78, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+QUIC links before dial [1, 1]
+ring 1
+voice2 {"WS": 43.66, "PrivateBytes": 14.79, "PrivateWS": 12.83, "Peak": 46.94, "CPU_pct_one_core": 5.41, "GPU_engine_sum_pct": null, "sent_Bps": 6992, "received_Bps": 6974}
+PASS push-to-talk gate
+window-share2 {"WS": 80.23, "PrivateBytes": 67.56, "PrivateWS": 27.11, "Peak": 84.38, "CPU_pct_one_core": 9.67, "GPU_engine_sum_pct": 0.0, "sent_Bps": 13785, "received_Bps": 6903}
+view {"WS": 46.08, "PrivateBytes": 17.73, "PrivateWS": 15.98, "Peak": 50.16, "CPU_pct_one_core": 4.66, "GPU_engine_sum_pct": null, "sent_Bps": 6867, "received_Bps": 13768}
+after {"WS": 57.11, "PrivateBytes": 30.02, "PrivateWS": 16.18, "Peak": 84.5, "CPU_pct_one_core": 0.39, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}

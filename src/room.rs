@@ -1,0 +1,235 @@
+//! Membership is granted by the owner and confirmed independently on every
+//! authenticated edge. A roster alone cannot consent on another user's behalf.
+use super::*;
+use std::collections::{BTreeSet, HashSet};
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    pub name: String,
+    pub avatar: String,
+    pub owner: String,
+    pub revision: u64,
+    pub members: BTreeSet<String>,
+    pub joined: BTreeSet<String>,
+    pub left: BTreeSet<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Roster {
+    pub id: String,
+    pub revision: u64,
+    pub state: u8,
+    pub description: Option<(String, String, BTreeSet<String>)>,
+}
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatPrefs {
+    pub pinned: bool,
+    pub quiet: bool,
+    pub volume: Option<u16>,
+}
+impl Room {
+    pub fn active(&self, id: &str) -> bool {
+        self.members.contains(id) && self.joined.contains(id) && !self.left.contains(id)
+    }
+    pub fn roster(&self, id: &str, me: &str, details: bool) -> Roster {
+        Roster {
+            id: id.into(),
+            revision: self.revision,
+            state: if self.left.contains(me) {
+                2
+            } else {
+                self.active(me) as u8
+            },
+            description: (self.owner == me && details)
+                .then(|| (self.name.clone(), self.avatar.clone(), self.members.clone())),
+        }
+    }
+}
+impl Db {
+    pub fn label(&self, id: &str) -> String {
+        if let Some(r) = self.rooms.get(id) {
+            return r.name.clone();
+        }
+        if let Some(x) = self.contacts.get(id) {
+            return if x.sync.alias.is_empty() {
+                x.name.clone()
+            } else {
+                x.sync.alias.clone()
+            };
+        }
+        if display(self.id()) == id {
+            return self.profile.name.clone();
+        }
+        short(id, 14)
+    }
+    pub fn quiet(&self, id: &str) -> bool {
+        self.profile.presence != 0 || self.profile.prefs.get(id).is_some_and(|v| v.quiet)
+    }
+    pub fn write_room(&mut self, id: &str, r: Room) -> Result<()> {
+        ensure!(
+            self.rooms.contains_key(id) || self.rooms.len() < 48,
+            "Лимит групп"
+        );
+        self.put(id, &r)?;
+        self.rooms.insert(id.into(), r);
+        Ok(())
+    }
+    pub fn new_room(&mut self, name: String, avatar: String, peers: Vec<String>) -> Result<String> {
+        ensure!(
+            valid_name(&name) && !peers.is_empty(),
+            "Укажите название и выберите друзей."
+        );
+        let me = display(self.id());
+        let id = format!("g-{}", uid());
+        let mut r = Room {
+            name,
+            avatar,
+            owner: me.clone(),
+            revision: 1,
+            ..Default::default()
+        };
+        r.joined.insert(me.clone());
+        r.members.insert(me);
+        for p in peers {
+            ensure!(
+                self.status(&p) == Some(Status::Friend),
+                "Выберите подтверждённый контакт."
+            );
+            r.members.insert(p);
+        }
+        ensure!(r.members.len() <= 8, "До восьми участников");
+        self.write_room(&id, r)?;
+        Ok(id)
+    }
+    pub fn room_action(&mut self, id: &str, action: &str, who: &str) -> Result<()> {
+        let me = display(self.id());
+        let mut r = self.rooms.get(id).context("Нет группы")?.clone();
+        ensure!(!r.left.contains(&me), "Вы покинули группу");
+        match action {
+            "join" => {
+                r.joined.insert(me);
+            }
+            "leave" => {
+                r.joined.remove(&me);
+                r.left.insert(me);
+            }
+            "invite" => {
+                ensure!(
+                    me == r.owner
+                        && self.status(who) == Some(Status::Friend)
+                        && r.members.len() < 8
+                        && r.members.insert(who.into()),
+                    "Приглашение недоступно"
+                );
+                r.revision += 1;
+            }
+            _ => anyhow::bail!("Неизвестное действие"),
+        }
+        self.write_room(id, r)
+    }
+    pub fn apply_roster(&mut self, peer: &str, ad: &Roster) -> Result<bool> {
+        ensure!(
+            self.status(peer) == Some(Status::Friend)
+                && ad.id.strip_prefix("g-").is_some_and(valid_uid)
+                && ad.state <= 2,
+            "Недопустимая группа"
+        );
+        let me = display(self.id());
+        let old = self.rooms.get(&ad.id);
+        let mut r = old.cloned().unwrap_or_default();
+        if let Some((name, avatar, members)) = &ad.description {
+            ensure!(
+                valid_name(name)
+                    && (avatar.is_empty()
+                        || avatar.len() == 16384
+                            && data_encoding::BASE64.decode(avatar.as_bytes()).is_ok())
+                    && members.len() <= 8
+                    && members.contains(peer)
+                    && members.contains(&me)
+                    && members.iter().all(|k| parse(k).is_ok()),
+                "Неверный состав группы"
+            );
+            if old.is_none()
+                && (self.rooms.len() >= 48
+                    || self
+                        .rooms
+                        .values()
+                        .filter(|x| !x.joined.contains(&me) && !x.left.contains(&me))
+                        .count()
+                        >= 10)
+            {
+                return Ok(false);
+            }
+            ensure!(
+                old.is_none() || r.owner == peer,
+                "Изменение владельца запрещено"
+            );
+            if ad.revision > r.revision {
+                ensure!(r.members.is_subset(members), "Недопустимая ревизия");
+                r.name = name.clone();
+                r.avatar = avatar.clone();
+                r.owner = peer.into();
+                r.members = members.clone();
+                r.revision = ad.revision;
+            }
+        }
+        if !r.members.contains(peer) {
+            return Ok(false);
+        }
+        if ad.state == 2 {
+            r.joined.remove(peer);
+            r.left.insert(peer.into());
+        }
+        if ad.state == 1 && !r.left.contains(peer) {
+            r.joined.insert(peer.into());
+        }
+        if old == Some(&r) {
+            return Ok(false);
+        }
+        self.write_room(&ad.id, r)?;
+        Ok(true)
+    }
+    pub fn room_access(&self, id: &str, peer: &str) -> bool {
+        self.status(peer) == Some(Status::Friend)
+            && self
+                .rooms
+                .get(id)
+                .is_some_and(|r| r.active(peer) && r.active(&display(self.id())))
+    }
+    pub fn next_room(&self, peer: &str, grants: &HashSet<String>) -> Result<Option<Entry>> {
+        for id in grants {
+            if !self.room_access(id, peer) {
+                continue;
+            }
+            for e in self.query(id, "own=1 AND state=0 ORDER BY rowid", 256, "")? {
+                if e.body.targets.iter().any(|k| k == peer) {
+                    return Ok(Some(e));
+                }
+            }
+        }
+        Ok(None)
+    }
+    pub fn group_ack(&self, peer: &str, b: &Body) -> Result<()> {
+        let Some(e) = self.get(&b.room, &b.uid, true)? else {
+            return Ok(());
+        };
+        if e.body.rev != b.rev {
+            return Ok(());
+        }
+        let mut data = e.body;
+        data.targets
+            .retain(|k| k != peer && self.rooms.get(&b.room).is_some_and(|r| !r.left.contains(k)));
+        let aad = format!("{}:true:{}:{}", b.room, b.uid, b.rev);
+        let ct = seal(&self.keys.key, &aad, &serde_json::to_vec(&data)?)?;
+        self.sql.execute(
+            "UPDATE msgs SET state=?,data=? WHERE peer=? AND uid=? AND own=1 AND rev=?",
+            params![data.targets.is_empty(), ct, b.room, b.uid, b.rev],
+        )?;
+        Ok(())
+    }
+    pub fn prune_room(&self, id: &str, departed: &str) -> Result<()> {
+        for e in self.query(id, "own=1 AND state=0", 256, "")? {
+            self.group_ack(departed, &e.body)?;
+        }
+        Ok(())
+    }
+}

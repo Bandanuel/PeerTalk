@@ -1,0 +1,4 @@
+PASS group invite, accept, text, pin and notification control
+PASS call, synthetic simultaneous audio, volume, mute, resume
+PASS WGC of test app only, preview, QUIC, synthetic system audio, fullscreen and stop
+PASS hangup and leave group

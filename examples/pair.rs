@@ -4,6 +4,8 @@
 mod db;
 #[path = "../src/net.rs"]
 mod net;
+#[path = "../src/screen.rs"]
+mod screen;
 #[path = "../src/sound.rs"]
 mod sound;
 #[path = "../src/vault.rs"]

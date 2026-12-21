@@ -116,12 +116,21 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
         "resize" => event(E::Resized {
             size: LogicalSize::new(i(1), i(2)),
         }),
-        "snap" => {
+        "snap" | "talk-snap" => {
             ensure!(
                 s.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'),
                 "invalid"
             );
-            let b = w.take_snapshot()?;
+            let b = if op == "talk-snap" {
+                a.talk
+                    .borrow()
+                    .as_ref()
+                    .context("no window")?
+                    .window()
+                    .take_snapshot()?
+            } else {
+                w.take_snapshot()?
+            };
             image::save_buffer(
                 dir.join(format!("{s}.png")),
                 b.as_bytes(),
@@ -142,6 +151,97 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
                 std::io::repeat(0u8).take(size),
             );
         }
+        "synthetic" => {
+            a.core
+                .sound
+                .synthetic
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let mut db = a.core.db();
+            let mut p = db.profile.clone();
+            p.sound = false;
+            p.name = s.into();
+            db.configure(p)?;
+        }
+        "room-name" => u.set_room_name(s.into()),
+        "route" => {
+            let id = a.core.db().add(s)?;
+            a.core.wake(&id);
+        }
+        "pick-all" => {
+            let ids = u
+                .get_choices()
+                .iter()
+                .map(|b| b.id.to_string())
+                .collect::<Vec<_>>();
+            for id in ids {
+                a.act(&format!("pick/{id}"))?;
+            }
+        }
+        "ptt" => {
+            let mut db = a.core.db();
+            let mut p = db.profile.clone();
+            p.audio.push = s != "off";
+            db.configure(p)?;
+            a.core
+                .sound
+                .ptt
+                .store(s == "talk", std::sync::atomic::Ordering::Relaxed);
+        }
+        "pick-first" => {
+            let first = u.get_choices().row_data(0).context("no peer")?;
+            a.act(&format!("pick/{}", first.id))?;
+        }
+        "select-room" => {
+            let id = a
+                .core
+                .db()
+                .rooms
+                .keys()
+                .next()
+                .cloned()
+                .context("no group")?;
+            a.select(id)?;
+        }
+        "presence" => {
+            u.set_presence(i(1) as i32);
+        }
+        "talk-size" => {
+            let guard = a.talk.borrow();
+            let t = guard.as_ref().context("no window")?;
+            t.window().set_size(LogicalSize::new(i(1), i(2)));
+        }
+        "talk" => {
+            let guard = a.talk.borrow();
+            let t = guard.as_ref().context("no window")?;
+            if s == "preview-own" {
+                let list = a.sources.borrow();
+                let pos = list
+                    .iter()
+                    .position(|v| {
+                        let mut pid = 0;
+                        if v.monitor || v.name != "PeerTalk" {
+                            return false;
+                        }
+                        unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                                v.handle as _,
+                                &mut pid,
+                            );
+                        }
+                        pid == std::process::id()
+                    })
+                    .context("QA window not found")?;
+                drop(list);
+                t.set_target(pos as i32);
+                t.set_loopback(true);
+                a.control(t, "preview", "", 0)?;
+            } else if s == "volume" {
+                let id = a.core.sound.peers().keys().next().context("peer")?.clone();
+                a.control(t, s, &id, i(2) as i32)?;
+            } else {
+                a.control(t, s, "", 0)?
+            }
+        }
         "state" => (),
         _ => bail!("unknown test action"),
     }
@@ -149,6 +249,35 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
     let db = a.core.db();
     let n = db.contacts.len();
     let mut v = json!({"panel":u.get_panel().as_str(),"idlen":u.get_code().len(),"valid":parse(u.get_code().as_str()).is_ok(),"same":parse(u.get_code().as_str()).ok()==Some(db.id()),"mine":fingerprint(db.id())[..8].to_string(),"parsed":parse(u.get_code().as_str()).ok().map(|k|fingerprint(k)[..8].to_string()),"online":peer.online,"status":peer.status,"peers":n,"shown":u.get_people().row_count(),"messages":u.get_lines().row_count(),"draft":u.get_draft().as_str(),"network":u.get_network().as_str(),"note":u.get_note().as_str(),"lookup":u.get_lookup().as_str(),"nick":u.get_nick().as_str(),"needle":u.get_needle().as_str(),"visible":w.is_visible(),"size":[w.size().width,w.size().height,w.scale_factor()]});
+    v["mesh"] = json!(db.contacts.keys().filter(|k| a.core.mesh(k)).count());
+    v["sent"] = json!(a.core.sound.sent.load(std::sync::atomic::Ordering::Relaxed));
+    v["rooms"] = json!(db.rooms.len());
+    v["members"] = json!(
+        db.rooms
+            .values()
+            .next()
+            .map(|x| x.joined.len())
+            .unwrap_or(0)
+    );
+    v["received"] = json!(
+        a.core
+            .sound
+            .received
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+    v["system"] = json!(
+        a.core
+            .sound
+            .system_received
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+    v["cards"] = json!(0);
+    if let Some(t) = a.talk.borrow().as_ref() {
+        v["cards"] = json!(t.get_cards().row_count());
+        v["gain"] = json!(t.get_cards().row_data(1).map(|x| x.gain));
+        v["surface"] = json!(t.get_surface().size().width);
+        v["talkmsg"] = json!(t.get_message().as_str());
+    }
     v["stage"] = json!(u.get_stage());
     v["active"] = json!(win::active());
     v["transfer"] = json!(u.get_transfer().as_str());

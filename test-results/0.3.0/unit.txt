@@ -1,0 +1,66 @@
+running 18 tests
+test net::routes::tests::retry_is_bounded ... ok
+test net::routes::tests::direct_publication_filter ... ok
+test keys::conflicts ... ok
+test tests::network_reporting ... ok
+test tests::signed_packages ... ignored, requires a signed release directory in PT_SIGNED_TEST_DIR
+test tests::signed_route_integrity ... ok
+test tests::camera_codec ... ok
+test tests::external_id_round_trip ... ok
+test sound::tests::opus_roundtrip ... ok
+noise false: 60s PCM in 8.5611ms, state 72 B
+payload 59500 bytes, captured 80917 bytes
+noise true: 60s PCM in 39.755ms, state 72 B
+test sound::mixer::checks::dsp_and_loss ... ok
+test tests::receipt_isolation ... ok
+test tests::wire ... ok
+test tests::contact_and_queue_lifecycle ... ok
+test net::sync::checks::lost_message_receipt_replay ... ok
+test net::sync::checks::crossed_requests_cancel_reordered_and_block ... ok
+test tests::remember_and_forget ... ok
+test net::sync::checks::durable_decision_drop_final_ack_restart ... ok
+OK 8 authenticated endpoints, 28 bidirectional paths
+OK owner invitations
+OK mutual opt-in
+OK group fanout and ACK
+OK group read isolated from all private queues
+OK group edit
+OK group attachment
+OK group attachment delivered
+OK leave propagated
+OK remaining members
+OK ringing
+OK every participant receives
+mesh 2 ready 634.7182ms synthetic PCM
+OK decoded PCM
+first local voice frame capture-buffer to receiver mixer 70.6679ms
+OK incomplete video header does not interrupt voice
+OK call recovered after QUIC drop
+OK ringing
+OK every participant receives
+mesh 3 ready 618.3582ms synthetic PCM
+OK creator left
+OK media continues without creator
+OK ringing
+OK every participant receives
+mesh 4 ready 572.6792ms synthetic PCM
+OK creator left
+OK media continues without creator
+OK ringing
+OK every participant receives
+mesh 8 ready 560.4271ms synthetic PCM
+test mesh_tests::conference has been running for over 60 seconds
+8-way received 4702399 payload bytes over 90 seconds
+OK creator left
+OK media continues without creator
+OK simultaneous call converged
+OK crossed call answered
+OK add during conversation
+OK guest joined all peers
+OK guest left, original pair retained
+OK ring for decline
+OK decline propagated
+OK blocking the last participant ends the local call
+test mesh_tests::conference ... ok
+
+test result: ok. 17 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 109.06s

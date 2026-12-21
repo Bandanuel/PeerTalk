@@ -80,12 +80,3 @@ pub fn set_startup(enable: bool) -> Result<()> {
     }
     Ok(())
 }
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn MessageBeep(t: u32) -> i32;
-}
-pub fn beep() {
-    unsafe {
-        MessageBeep(MB_ICONINFORMATION);
-    }
-}

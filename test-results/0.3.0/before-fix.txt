@@ -1,0 +1,12 @@
+running 1 test
+Error: Неверный пароль или данные повреждены
+test tests::receipt_isolation ... FAILED
+
+failures:
+
+failures:
+    tests::receipt_isolation
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `--bin peertalk-previous`

@@ -1,0 +1,12 @@
+start {"WS": 39.28, "PrivateBytes": 11.62, "PrivateWS": 9.76, "Peak": 40.06, "CPU_pct_one_core": 0.78, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+after-1 {"WS": 55.6, "PrivateBytes": 30.22, "PrivateWS": 14.97, "Peak": 81.01, "CPU_pct_one_core": 0.0, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+PASS cycle 1
+PASS cycle 2
+PASS cycle 3
+after-4 {"WS": 57.56, "PrivateBytes": 29.44, "PrivateWS": 16.86, "Peak": 83.1, "CPU_pct_one_core": 0.78, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+PASS cycle 4
+PASS cycle 5
+PASS cycle 6
+PASS cycle 7
+after-8 {"WS": 59.76, "PrivateBytes": 31.47, "PrivateWS": 18.9, "Peak": 84.77, "CPU_pct_one_core": 1.55, "GPU_engine_sum_pct": null, "sent_Bps": 0, "received_Bps": 0}
+PASS cycle 8
