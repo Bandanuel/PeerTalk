@@ -221,7 +221,12 @@ fn restore(ui: &Main) {
     ui.invoke_refresh()
 }
 fn base() -> Result<PathBuf> {
-    if let Some(path) = env::args_os().skip_while(|x| x != "--profile").nth(1) {
+    let mut args = env::args_os().skip(1);
+    if args.any(|a| a == "--profile") {
+        let path = args
+            .next()
+            .filter(|p| !p.is_empty())
+            .context("Укажите папку профилей после --profile")?;
         return Ok(PathBuf::from(path));
     }
     #[cfg(target_os = "linux")]
@@ -242,14 +247,50 @@ fn base() -> Result<PathBuf> {
         }
     }
 }
-fn profile_dir(root: &Path) -> Result<PathBuf> {
-    let current = root.join("current");
-    if !current.try_exists()? {
-        return Ok(root.join("default"));
+slint::slint! {
+ #[edition = "1.19"]
+ import { Button, ScrollView } from "std-widgets.slint";
+ export component Recovery inherits Window {
+    title:"PeerTalk · Профили";width:440px;height:360px;background:#f7f9ef;
+    in property <string> reason;
+    in property <[string]> choices;
+    callback choose(int);
+    VerticalLayout{padding:18px;spacing:10px;
+       Text{text:root.reason;wrap:word-wrap;color:#903652;}
+       Text{text:"Можно вернуться к другому профилю или создать новый с пустыми чатами и затем импортировать .ptbackup. Старые данные сохранятся. После выбора запустите PeerTalk снова.";wrap:word-wrap;color:#253522;}
+       ScrollView{VerticalLayout{for item[i] in root.choices:Button{text:item;clicked=>{root.choose(i);}}}}
+       Button{text:"Создать отдельный профиль";clicked=>{root.choose(-1);}}
     }
-    let s = fs::read_to_string(current)?;
-    ensure!(valid_uid(&s), "Неверная ссылка профиля");
-    Ok(root.join(s))
+ }
+}
+fn recovery(root: &Path, error: anyhow::Error) -> Result<()> {
+    let u = Recovery::new()?;
+    u.set_reason(friendly(&error.to_string()).into());
+    let list = profiles::choices(root).unwrap_or_default();
+    u.set_choices(model(list.iter().map(|p| p.1.clone().into()).collect()));
+    let root = root.to_owned();
+    let weak = u.as_weak();
+    u.on_choose(move |idx| {
+        let result = if idx < 0 {
+            profiles::create(&root, None)
+        } else if let Some((tag, _)) = list.get(idx as usize) {
+            profiles::switch(&root, tag)
+        } else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                let _ = slint::quit_event_loop();
+            }
+            Err(e) => {
+                if let Some(w) = weak.upgrade() {
+                    w.set_reason(friendly(&e.to_string()).into());
+                }
+            }
+        }
+    });
+    u.run()?;
+    Ok(())
 }
 struct Ui {
     talk: RefCell<Option<Talk>>,
@@ -344,7 +385,7 @@ impl Ui {
         if u.get_panel() == "diagnostic" {
             u.set_diagnostic(core.diagnostics(&selected).into());
         }
-        u.set_can_call(core.mesh(&selected));
+        u.set_can_call(core.voice_path(&selected));
         u.set_room(selected.starts_with("g-"));
         u.set_detail(core.peer_status(&selected).into());
         let connected = core.connected(&selected);
@@ -486,6 +527,9 @@ impl Ui {
             {
                 b.sub = short(&e.body.summary(), 36).into()
             }
+            if !id.starts_with("g-") {
+                b.who = format!("{} · {}", short(b.who.as_str(), 16), brief(id)).into();
+            }
             peers.push(b);
         }
         for (id, r) in &db.rooms {
@@ -497,7 +541,7 @@ impl Ui {
             let online = joined
                 && r.members
                     .iter()
-                    .any(|k| db.room_access(id, k) && core.mesh(k));
+                    .any(|k| db.room_access(id, k) && core.voice_path(k));
             let sub = if joined {
                 format!("Группа · {} из {}", r.joined.len(), r.members.len())
             } else {
@@ -675,7 +719,10 @@ impl Ui {
             });
         }
         if let Some((id, stage, video)) = core.sound.info() {
-            let name = short(&db.label(&id), 18);
+            let mut name = short(&db.label(&id), 18);
+            if !id.starts_with("g-") && (name == "Мой профиль" || name.is_empty()) {
+                name = format!("Собеседник · {}", brief(&id));
+            }
             let what = match (stage, video) {
                 (1, _) => "Вызов…",
                 (2, true) => "Входящий видеозвонок",
@@ -993,6 +1040,11 @@ impl Ui {
                 ensure!(target==id,"Выберите исходный чат и повторите действие.");
                 close();
                 match action {
+                    "new-profile"=>{
+                        ensure!(c.sound.info().is_none()&&!c.sound.recording(),"Сначала завершите звонок или запись.");
+                        profiles::create(&self.root,None)?;
+                        slint::quit_event_loop()?;
+                    }
                     "leave"=>{c.db().room_action(&id,"leave","")?;c.wake(&id);if c.sound.info().is_some_and(|v|v.0==id){c.sound.end(c)}self.select(String::new())?;}
                     "drop"=>{let path=self.pending_drop.borrow_mut().take().context("Нет файла")?;
                         let file=fs::File::open(&path)?;let size=file.metadata()?.len();ensure!(size<=MAX_FILE,"Максимум 32 МиБ");
@@ -1043,7 +1095,7 @@ impl Ui {
             "hide" => {c.sound.test.store(false,std::sync::atomic::Ordering::Relaxed);u.hide()?},
             "add" => {
                 u.set_code("".into());
-                self.panel("add", "Новый контакт")
+                self.panel("add", "Добавить друга")
             }
             "request" if u.get_panel()=="add" => {
                 ensure!(!c.sound.recording(),"Завершите запись перед добавлением собеседника.");
@@ -1051,20 +1103,31 @@ impl Ui {
                 c.wake(&who);
                 close();
                 u.set_lookup("".into());
-                self.select(who)?
+                let pending=c.db().status(&who)==Some(Status::Pending);
+                self.select(who)?;
+                note(&u,if pending{"Запрос в очереди"}else{"Контакт уже добавлен. Проверяем связь."});
             }
             "accept" if c.db().status(&id)==Some(Status::Incoming) => {
                 c.update(&id, Status::Friend)?;
                 u.set_note("".into());
             }
             "copy" | "copy-peer" => {
-                let value = if key == "copy" {
-                    display(c.db().id())
-                } else {
-                    id
-                };
+                let value=c.db().copy_id((key=="copy-peer").then_some(id.as_str()))?;
                 copy(&value)?;
                 note(&u, "ID скопирован в буфер обмена");
+            }
+            "profiles"=>{
+                let active=c.db().dir.clone();
+                let items=profiles::choices(&self.root)?.into_iter().filter(|(tag,_)|self.root.join(tag)!=active)
+                    .map(|(tag,label)|Buddy{id:tag.into(),who:label.into(),..Default::default()}).collect();
+                u.set_profiles(model(items));
+                self.panel("profiles","Профили на этом устройстве");
+            }
+            "new-profile" if u.get_panel()=="profiles"=>self.ask("new-profile","Создать отдельный профиль","Появится новый ID и пустой список чатов. Старые контакты и история сохранятся. Для возврата откройте «Мой ID → Профили». После выхода запустите PeerTalk снова."),
+            k if k.starts_with("switch/") && u.get_panel()=="profiles"=>{
+                ensure!(c.sound.info().is_none()&&!c.sound.recording(),"Сначала завершите звонок или запись.");
+                profiles::switch(&self.root,&k[7..])?;
+                slint::quit_event_loop()?;
             }
             "profile" => {
                 let p = c.db().profile.clone();
@@ -1212,15 +1275,8 @@ impl Ui {
             "restore-backup" if u.get_panel()=="restore-backup"=>{
                 let mut pending=self.pending_backup.lock().unwrap();
                 let b=pending.as_ref().context("Откройте резервную копию заново.")?;
-                let root=&self.root;
-                let tag=uid();
-                let dest=root.join(&tag);
-                fs::create_dir(&dest)?;
-                Keys::create(&dest,&b.seed)?;
-                let mut db=Db::load(&dest)?;
-                db.configure(Profile{name:b.name.clone(),avatar:b.avatar.clone(),..Default::default()})?;
-                fs::write(root.join("next"),tag)?;
-                fs::rename(root.join("next"),root.join("current"))?;
+                ensure!(c.sound.info().is_none()&&!c.sound.recording(),"Сначала завершите звонок или запись.");
+                profiles::create(&self.root,Some(b))?;
                 pending.take();
                 slint::quit_event_loop()?;
             }
@@ -1357,7 +1413,11 @@ fn run() -> Result<()> {
     };
     #[cfg(not(feature = "ui-audit"))]
     let root = base()?;
-    let db = Db::load(&profile_dir(&root)?)?;
+    let db = match profiles::active(&root).and_then(|dir| Db::load(&dir)) {
+        Ok(db) => db,
+        Err(e) if e.to_string().contains("уже открыт") => return Err(e),
+        Err(e) => return recovery(&root, e),
+    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(3)
         .enable_all()
@@ -1439,22 +1499,18 @@ fn run() -> Result<()> {
     u.on_validate_id(move || {
         let u = a.window();
         let raw = u.get_code();
-        let preview = decode_target(&raw)
-            .map(|(k, r)| {
-                if r.is_some() {
-                    format!("Подписанное приглашение · {}", display(k))
-                } else {
-                    display(k)
-                }
-            })
-            .unwrap_or_else(|_| short(&raw, 90));
-        if raw.contains(['\n', '\r', '\t']) {
-            u.set_code(
-                parse(&raw)
-                    .map(display)
-                    .unwrap_or_else(|_| raw.replace(['\n', '\r', '\t'], ""))
-                    .into(),
-            );
+        let preview = if raw.trim().is_empty() {
+            String::new()
+        } else {
+            a.core
+                .db()
+                .preview_target(&raw)
+                .unwrap_or_else(|e| friendly(&e.to_string()))
+        };
+        if raw.contains(['\n', '\r', '\t'])
+            && let Ok(pk) = parse(&raw)
+        {
+            u.set_code(display(pk).into());
         }
         u.set_preview_id(preview.into());
         if u.get_panel() == "add" {
@@ -1660,6 +1716,8 @@ fn main() {
     }
 }
 
+#[cfg(test)]
+mod mobile;
 #[cfg(test)]
 mod tests;
 

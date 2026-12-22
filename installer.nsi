@@ -29,6 +29,7 @@ Section
   StrCmp $0 "0.2.0" install
   StrCmp $0 "0.3.0" install
   StrCmp $0 "0.4.0" install
+  StrCmp $0 "0.4.1" install
   IfFileExists "$INSTDIR\PeerTalk.exe" collision
   IfFileExists "$INSTDIR\installed.ini" collision
   IfFileExists "$INSTDIR\Uninstall-PeerTalk.exe" collision install
@@ -37,7 +38,7 @@ Section
   Abort
   install:
   File "..\PeerTalk.exe"
-  WriteINIStr "$INSTDIR\installed.ini" "PeerTalk" "version" "0.4.0"
+  WriteINIStr "$INSTDIR\installed.ini" "PeerTalk" "version" "0.4.1"
   WriteUninstaller "$INSTDIR\Uninstall-PeerTalk.exe"
   ${GetParameters} $0
   ${GetOptions} $0 "/NOINTEGRATION" $1
@@ -47,7 +48,7 @@ Section
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayName" "PeerTalk"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "UninstallString" '$\"$INSTDIR\Uninstall-PeerTalk.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayIcon" "$INSTDIR\PeerTalk.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayVersion" "0.4.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayVersion" "0.4.1"
   ${EndIf}
 SectionEnd
 Section "Uninstall"

@@ -73,6 +73,7 @@ pub(super) fn register(
         check_profile(&p.name, &p.avatar)?;
     }
     let mut db = c.db();
+    db.remote(id)?;
     let old = db.contacts.get(id).cloned();
     if let Some(op) = expected {
         ensure!(
@@ -170,6 +171,7 @@ pub(super) fn register(
         c.notice("Знакомое имя с другим ключом. Сверьте отпечатки.");
     }
     if notify {
+        c.trace(id, "CONTACT_REQUEST_RECEIVED");
         (c.emit)(Event::Alert("Новый запрос в контакты"));
     }
     if changed {
@@ -189,6 +191,7 @@ pub(super) fn commit(c: &Core, id: &str, local: &str, remote: &str) -> Result<()
     x.sync.last_seen = chrono::Utc::now().timestamp();
     db.set(id, x)?;
     drop(db);
+    c.trace(id, "CONTACT_CONFIRMED");
     c.changed();
     Ok(())
 }
@@ -211,6 +214,7 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
         };
         send(w, &p).await?;
         if c.db().status(id).is_some_and(Status::pending) {
+            c.trace(id, "CONTACT_REQUEST_SENT");
             c.routing.sent(id);
             c.changed();
         }

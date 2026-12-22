@@ -15,7 +15,6 @@ use jni::{
 };
 use serde_json::{Value, json};
 use std::{
-    fs,
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
@@ -31,7 +30,8 @@ struct Client {
 }
 static CLIENT: OnceLock<Client> = OnceLock::new();
 static REV: AtomicUsize = AtomicUsize::new(1);
-static ERROR: Mutex<Option<String>> = Mutex::new(None);
+static NOTICES: crate::mobile::Notices = crate::mobile::Notices::new();
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
 type Frame = (Vec<u8>, u32, u32);
 static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
 static SYSTEM: OnceLock<Arc<ArrayQueue<[f32; 960]>>> = OnceLock::new();
@@ -80,7 +80,7 @@ fn emit(ev: Event) {
                 let _ = e.exception_clear();
             }
         }
-        Event::Error(s) => *ERROR.lock().unwrap() = Some(s),
+        Event::Error(s) => NOTICES.push(s),
         _ => (),
     }
 }
@@ -103,14 +103,8 @@ fn boot(e: &mut JNIEnv, app: JObject, dir: JString) -> Result<Value> {
             )
         };
     }
-    let tag = if root.join("current").exists() {
-        let tag = fs::read_to_string(root.join("current"))?;
-        ensure!(valid_uid(&tag), "Профиль");
-        tag
-    } else {
-        "default".into()
-    };
-    let db = Db::load(&root.join(tag))?;
+    let _ = ROOT.set(root.clone());
+    let db = Db::load(&profiles::active(&root)?)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -138,75 +132,32 @@ fn boot(e: &mut JNIEnv, app: JObject, dir: JString) -> Result<Value> {
         .map_err(|_| anyhow::anyhow!("Уже запущено"))?;
     Ok(json!({}))
 }
-fn state(c: &Shared, id: &str, revision: usize) -> Result<Value> {
-    let s = &c.sound;
-    let info = s.info();
-    let stage = info.as_ref().map_or(0, |v| v.1);
-    let peers = s.peers();
-    let rev = REV.load(Relaxed);
-    let stat = if stage == 3 {
-        s.diagnostics(c)
-    } else {
-        String::new()
-    };
-    let viewing = s.share_owner().is_some();
-    let mut v = json!({"stage":stage,"muted":s.muted.load(Relaxed),"sharing":s.sharing.load(Relaxed),
-        "viewing":viewing,"stats":stat,"rev":rev,"notice":ERROR.lock().unwrap().take()});
-    let db = c.db();
-    if stage != 0 {
-        v["call"] = json!(db.label(&info.unwrap().0));
-        v["peers"] = json!(
-            peers
-                .iter()
-                .map(|(k, p)| json!({"id":k,"name":db.label(k),"joined":p.joined,
-            "volume":db.profile.prefs.get(k).and_then(|p|p.volume).unwrap_or(100)}))
-                .collect::<Vec<_>>()
-        );
-    }
-    if rev == revision || revision == i64::MAX as usize {
-        return Ok(v);
-    }
-    let me = display(db.id());
-    let mut rows = Vec::new();
-    for (k, t) in &db.contacts {
-        if t.status == Status::Removed {
-            continue;
-        }
-        rows.push(
-            json!({"id":k,"name":db.label(k),"status":format!("{:?}",t.status),
-            "route":c.peer_status(k),"unread":db.count(k,false,0)?,"online":c.mesh(k)}),
-        )
-    }
-    for (k, r) in &db.rooms {
-        if r.left.contains(&me) {
-            continue;
-        }
-        rows.push(
-            json!({"id":k,"name":r.name,"status":if r.active(&me){"Group"}else{"Join"},
-        "route":format!("Группа · {}",r.members.len()),"unread":db.count(k,false,0)?}),
-        )
-    }
-    v["rows"] = json!(rows);
-    v["me"] = json!(me);
-    v["name"] = json!(db.profile.name);
-    v["quality"] = json!(db.profile.audio.quality);
-    v["echo"] = json!(db.profile.audio.echo);
-    v["noise"] = json!(if db.profile.audio.suppress {
-        db.profile.audio.noise
-    } else {
-        0
-    });
-    v["agc"] = json!(db.profile.audio.agc);
-    v["network"] = json!(c.network.lock().unwrap().clone());
-    if !id.is_empty() && (db.contacts.contains_key(id) || db.rooms.contains_key(id)) {
-        let entries = db.history(id, 80, "")?;
-        v["messages"]=json!(entries.iter().map(|e|json!({"me":e.own,"text":e.body.summary(),
-            "author":if e.own{"Я".into()}else if e.body.author.is_empty(){db.label(id)}else{db.label(&e.body.author)},
-            "time":e.stamp,"state":e.state})).collect::<Vec<_>>());
-    }
-    Ok(v)
-}
 fn command(j: &Value) -> Result<Value> {
+    let cmd = j["cmd"].as_str().unwrap_or("");
+    if matches!(cmd, "profiles" | "create-profile" | "switch-profile") {
+        let root = ROOT.get().context("Хранилище недоступно")?;
+        ensure!(
+            CLIENT.get().is_none_or(|c| c.core.sound.info().is_none()),
+            "Сначала завершите звонок"
+        );
+        match cmd {
+            "profiles" => {
+                let list = profiles::choices(root)?
+                    .into_iter()
+                    .filter(|(tag, _)| {
+                        CLIENT
+                            .get()
+                            .is_none_or(|c| root.join(tag) != c.core.db().dir)
+                    })
+                    .map(|(tag, title)| json!({"tag":tag,"title":title}))
+                    .collect::<Vec<_>>();
+                return Ok(json!({"profiles":list}));
+            }
+            "create-profile" => profiles::create(root, None)?,
+            _ => profiles::switch(root, j["tag"].as_str().unwrap_or(""))?,
+        }
+        return Ok(json!({}));
+    }
     let client = CLIENT.get().context("Профиль ещё не открыт")?;
     let _guard = client.runtime.enter();
     let c = &client.core;
@@ -215,16 +166,25 @@ fn command(j: &Value) -> Result<Value> {
     let text = j["text"].as_str().unwrap_or("").trim();
     let number = |key: &str| j[key].as_u64().unwrap_or(0);
     match j["cmd"].as_str().unwrap_or("") {
-        "service" => {
-            return Ok(
-                json!({"stage":s.info().map_or(0,|v|v.1),"sharing":s.sharing.load(Relaxed)}),
-            );
+        "service" => return Ok(crate::mobile::service(c)),
+        "notice" => return Ok(NOTICES.pop()),
+        "state" => return crate::mobile::state(c, id, number("rev") as usize, REV.load(Relaxed)),
+        "diagnostics" => return Ok(json!({"text":c.diagnostics(id)})),
+        "check-link" => c.check(id)?,
+        "call" | "answer" | "check-call" | "check-answer" | "end" => {
+            return crate::mobile::call(c, cmd, id, j["ticket"].as_str().unwrap_or(""));
         }
-        "state" => return state(c, id, number("rev") as usize),
         "retry" => c.retry(),
+        "preview" => return Ok(json!({"text":c.db().preview_target(text)?})),
+        "contact-id" => return Ok(json!({"text":c.db().copy_id(Some(id))?})),
         "add" => {
             let k = c.db().add(text)?;
+            let pending = c.db().status(&k) == Some(Status::Pending);
             c.wake(&k);
+            REV.fetch_add(1, Relaxed);
+            return Ok(
+                json!({"notice":if pending{"Запрос в очереди"}else{"Контакт уже добавлен. Проверяем связь."}}),
+            );
         }
         "invite" => return Ok(json!({"text":c.invite()?})),
         "accept" => c.update(id, Status::Friend)?,
@@ -269,14 +229,15 @@ fn command(j: &Value) -> Result<Value> {
             }
             db.configure(p)?;
         }
-        "call" => s.dial(c, id, false)?,
-        "answer" => s.answer(c),
-        "end" => s.end(c),
         "mute" => {
             s.muted.store(j["on"].as_bool().unwrap_or(true), Relaxed);
         }
         "capture" => {
-            ensure!(s.info().is_some_and(|v| v.1 == 3), "Нет звонка");
+            ensure!(
+                s.identity()
+                    .is_some_and(|(_, stage, t)| stage == 3 && j["ticket"] == t),
+                "Нет звонка"
+            );
             take_frame();
             while system_audio().pop().is_some() {}
             screen::preview(c.clone(), screen::targets().remove(0), 0)?;
@@ -285,6 +246,9 @@ fn command(j: &Value) -> Result<Value> {
             s.sharing.store(true, Relaxed);
         }
         "stopCapture" => {
+            if !s.identity().is_some_and(|(_, _, t)| j["ticket"] == t) {
+                return Ok(json!({}));
+            }
             s.stop_share();
             take_frame();
         }
@@ -311,18 +275,7 @@ fn command(j: &Value) -> Result<Value> {
                     && (b.avatar.is_empty() || BASE64.decode(b.avatar.as_bytes())?.len() == 12288),
                 "Формат профиля"
             );
-            let tag = uid();
-            let dir = client.root.join(&tag);
-            fs::create_dir(&dir)?;
-            Keys::create(&dir, &b.seed)?;
-            let mut db = Db::load(&dir)?;
-            db.configure(Profile {
-                name: b.name.clone(),
-                avatar: b.avatar.clone(),
-                ..Default::default()
-            })?;
-            fs::write(client.root.join("next"), &tag)?;
-            fs::rename(client.root.join("next"), client.root.join("current"))?;
+            profiles::create(&client.root, Some(&b))?;
         }
         _ => bail!("Неизвестная команда"),
     }

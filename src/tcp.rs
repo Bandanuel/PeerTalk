@@ -115,13 +115,22 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     slot: Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<()> {
     let (mut r, mut w) = tokio::io::split(stream);
-    let ok = timeout(
+    c.db().remote(&id)?;
+    c.trace(&id, "TCP_TLS_PROTOCOL_2");
+    let result = timeout(
         Duration::from_secs(14),
         sync::handshake(&c, &id, outbound, &mut w, &mut r),
     )
-    .await??;
+    .await;
+    if !matches!(result, Ok(Ok(_))) {
+        c.trace(&id, "TCP_CONTACT_HANDSHAKE_FAILED");
+    }
+    let ok = result??;
     drop(slot);
     c.routing.success(&id);
+    if !ok {
+        c.trace(&id, "CONTACT_WAIT_OR_DECLINED");
+    }
     if !ok || c.online(&id).is_some() {
         let _ = w.shutdown().await;
         return Ok(());
@@ -151,6 +160,7 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     if outbound {
         c.connecting.lock().unwrap().remove(&id);
     }
+    c.trace(&id, "TCP_TLS_READY");
     c.dial.notify_one();
     c.changed();
     // One request and one response per turn. Both sides get a bounded slot
@@ -197,6 +207,7 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     if map.get(&id).is_some_and(|x| x.tag == tag) {
         map.remove(&id);
         drop(map);
+        c.trace(&id, "TCP_TLS_LOST");
         c.routing.lost(&id);
         c.dial.notify_one();
         c.changed();

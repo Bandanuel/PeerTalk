@@ -25,7 +25,9 @@ public final class Main extends Activity {
     ScrollView scroll;
     EditText draft;
     ImageView screen;
-    String peer="",pending="",pendingId="",lastCall="",lastRows="";
+    String peer="",lastCall="",lastRows="",lastError="",captureTicket="";
+    CallRequest pending;
+    boolean waitingPermission;
     JSONObject snapshot=new JSONObject();
     long rev=0;
     boolean visible,loading,systemSound;
@@ -55,12 +57,21 @@ public final class Main extends Activity {
         Button b=button(label,action);fill(b,color,16);b.setTextColor(Color.WHITE);return b;
     }
     EditText input(String hint){EditText e=new EditText(this);e.setHint(hint);e.setTextSize(16);e.setTextColor(ink);e.setMaxLines(4);return e;}
-    void say(String s){if(visible&&!s.isEmpty())Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+    void say(String raw){
+        String s=CallRequest.clean(raw);
+        if(s.isEmpty())return;
+        if(visible)Toast.makeText(this,s,Toast.LENGTH_LONG).show();
+        else {
+            if(App.pendingMessages.size()>=16)App.pendingMessages.removeFirst();
+            App.pendingMessages.addLast(s);
+        }
+    }
     void send(String cmd,Object... pairs){
         App.worker.execute(()->{
             JSONObject r=App.run(cmd,pairs);
             App.ui.post(()->{
-                if(r.has("error"))say(r.optString("error"));
+                if(!App.failure(r).isEmpty())say(App.failure(r));
+                else if(!App.value(r,"notice").isEmpty())say(App.value(r,"notice"));
                 else if(cmd.equals("send")&&peer.equals(pairs[1])&&draft.getText().toString().equals(pairs[3]))draft.setText("");
                 rev=0;
             });
@@ -85,9 +96,35 @@ public final class Main extends Activity {
         footer.addView(solid("Отправить",green,()->send("send","id",peer,"text",draft.getText().toString())));
         footer.setVisibility(View.GONE);setContentView(root);
         content.addView(text("PeerTalk · Открываем профиль…",20,green));
-        if(Build.VERSION.SDK_INT>=33&&!allowed(Manifest.permission.POST_NOTIFICATIONS))requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},30);
+        if(b!=null){
+            peer=b.getString("peer","");
+            if(b.containsKey("action")){
+                pending=new CallRequest(b.getString("action"),b.getString("target"),b.getString("ticket"));
+                waitingPermission=b.getBoolean("waiting");
+            }
+            captureTicket=b.getString("capture","");
+            systemSound=b.getBoolean("sound");
+        }
+        if(b==null&&Build.VERSION.SDK_INT>=33&&!allowed(Manifest.permission.POST_NOTIFICATIONS))requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},30);
     }
-    @Override public void onResume(){super.onResume();visible=true;rev=0;App.ui.post(refresh);App.ui.post(frames);}
+    @Override protected void onSaveInstanceState(Bundle b){
+        super.onSaveInstanceState(b);
+        b.putString("peer",peer);
+        b.putString("capture",captureTicket);
+        b.putBoolean("sound",systemSound);
+        if(pending!=null){
+            b.putString("action",pending.action);
+            b.putString("target",pending.id);
+            b.putString("ticket",pending.ticket);
+            b.putBoolean("waiting",waitingPermission);
+        }
+    }
+    @Override public void onResume(){
+        super.onResume();visible=true;rev=0;
+        while(!App.pendingMessages.isEmpty())say(App.pendingMessages.removeFirst());
+        resumeCall();
+        App.ui.post(refresh);App.ui.post(frames);
+    }
     @Override public void onPause(){visible=false;App.ui.removeCallbacks(refresh);App.ui.removeCallbacks(frames);super.onPause();}
     @Override public void onBackPressed(){if(peer.isEmpty())super.onBackPressed();else select("");}
     void select(String id){
@@ -97,7 +134,7 @@ public final class Main extends Activity {
     final Runnable refresh=new Runnable(){
         public void run(){
             if(!visible)return;
-            if(App.error!=null){content.removeAllViews();content.addView(text(App.error,16,berry));return;}
+            if(App.error!=null){content.removeAllViews();content.addView(text(App.error,16,berry));content.addView(button("Профили",Main.this::profiles));return;}
             if(App.ready&&!loading){
                 loading=true;
                 String id=peer;long previous=rev;
@@ -106,8 +143,12 @@ public final class Main extends Activity {
                     App.ui.post(()->{
                         loading=false;
                         if(!visible||!id.equals(peer)||previous!=rev)return;
-                        if(s.has("error")){say(s.optString("error"));return;}
-                        if(s.has("notice"))say(s.optString("notice"));
+                        String error=App.failure(s);
+                        if(!error.isEmpty()&&!error.equals(lastError))say(error);
+                        lastError=error;
+                        if(!error.isEmpty())return;
+                        // Only a visible, current Activity can consume an asynchronous notice.
+                        say(App.value(App.run("notice"),"notice"));
                         if(s.has("rows")){snapshot=s;rev=s.optLong("rev");render();}
                         call(s);
                     });
@@ -140,16 +181,15 @@ public final class Main extends Activity {
         toolbar.removeAllViews();footer.setVisibility(View.GONE);
         if(peer.isEmpty()){
             TextView brand=text("PeerTalk",23,green);brand.setTypeface(Typeface.DEFAULT_BOLD);flex(toolbar,brand);
-            toolbar.addView(button("Профиль",this::settings));toolbar.addView(solid("+ Чат",green,this::add));
+            toolbar.addView(button("Профиль",this::settings));toolbar.addView(solid("Добавить друга",green,this::add));
             content.removeAllViews();
             LinearLayout me=box(false);fill(me,mint,18);content.addView(me,-1,-2);
             me.addView(text(snapshot.optString("name"),18,ink));
-            TextView id=text(snapshot.optString("me"),13,green);id.setTextIsSelectable(true);me.addView(id);
             LinearLayout line=row(me);
-            flex(line,button("Копировать ID",()->copy(snapshot.optString("me"))));
+            flex(line,button("Мой ID",()->identity(snapshot.optString("me"),true)));
             flex(line,button("Создать группу",this::group));
             content.addView(text(snapshot.optString("network"),13,green));
-            if(rows.length()==0)content.addView(text("Начните с «+ Чат» и вставьте ID друга или приглашение.",16,ink));
+            if(rows.length()==0)content.addView(text("Начните с «Добавить друга» и вставьте ID друга или приглашение.",16,ink));
             for(int i=0;i<rows.length();i++){
                 JSONObject item=rows.optJSONObject(i);String key=item.optString("id");
                 String status=item.optString("status");
@@ -172,13 +212,15 @@ public final class Main extends Activity {
         if(item==null){select("");return;}
         String st=item.optString("status");boolean open=st.equals("Friend")||st.equals("Group");
         TextView title=text(item.optString("name"),17,ink);title.setMaxLines(2);flex(toolbar,title);
-        if(!peer.startsWith("g-"))title.setOnClickListener(v->copy(peer));
-        if(open)toolbar.addView(button("Звонок",()->start("call")));
+        String target=peer;
+        if(!target.startsWith("g-"))toolbar.addView(button("ID",()->identity(target,false)));
+        if(open)toolbar.addView(button("Звонок",()->start(new CallRequest("call",target,""))));
         footer.setVisibility(open?View.VISIBLE:View.GONE);
         JSONArray messages=snapshot.optJSONArray("messages");
         String key=peer+st+item.optString("route")+String.valueOf(messages);
         if(key.equals(lastRows))return;
         lastRows=key;content.removeAllViews();content.addView(text(item.optString("route"),12,green));
+        if(!target.startsWith("g-"))content.addView(button("Диагностика связи",()->diagnostics(target)));
         if(st.equals("Incoming")){
             LinearLayout a=row(content);flex(a,solid("Принять",green,()->send("accept","id",peer)));
             flex(a,button("Отклонить",()->send("decline","id",peer)));
@@ -199,7 +241,8 @@ public final class Main extends Activity {
         boolean share=s.optBoolean("sharing");
         boolean show=n==3&&(s.optBoolean("viewing")||share);
         screen.setVisibility(show?View.VISIBLE:View.GONE);if(!show)screen.setImageDrawable(null);
-        String key=n==0?"":n+s.optString("call")+s.optBoolean("muted")+share+s.optString("peers");
+        String ticket=App.value(s,"ticket"),target=App.value(s,"callId");
+        String key=n==0?"":n+ticket+s.optString("call")+s.optBoolean("muted")+share+s.optString("peers");
         if(metrics!=null)metrics.setText(s.optString("stats"));
         if(key.equals(lastCall))return;
         lastCall=key;callBar.removeAllViews();metrics=null;
@@ -207,22 +250,105 @@ public final class Main extends Activity {
         fill(callBar,pink,18);
         callBar.addView(text((n==2?"Входящий звонок · ":n==1?"Вызов · ":"В разговоре · ")+s.optString("call"),16,ink));
         LinearLayout bar=row(callBar);
-        if(n==2)flex(bar,solid("Ответить",green,()->start("answer")));
+        if(n==2)flex(bar,solid("Ответить",green,()->start(new CallRequest("answer",target,ticket))));
         if(n==3){
             boolean muted=s.optBoolean("muted");
             flex(bar,button(muted?"Вкл. микр.":"Выкл. микр.",()->send("mute","on",!muted)));
             flex(bar,button("Звук",()->routes(s.optJSONArray("peers"))));
-            flex(bar,button(share?"Стоп":"Экран",()->{if(share)service("stopCapture");else project();}));
+            flex(bar,button(share?"Стоп":"Экран",()->{if(share)service("stopCapture",ticket);else project(ticket);}));
         }
-        flex(bar,solid(n==2?"Отклонить":"Выйти",berry,()->{if(n==2)send("end");else service("end");}));
+        flex(bar,solid(n==2?"Отклонить":n==1?"Отменить":"Завершить",berry,()->{
+            if(pending!=null&&pending.matches(ticket))pending=null;
+            send("end","ticket",ticket);
+        }));
         if(n==3){metrics=text(s.optString("stats"),11,green);callBar.addView(metrics);}
     }
     void copy(String s){getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("PeerTalk",s));say("ID скопирован");}
+    void identity(String id,boolean own){
+        JSONObject contact=own?null:App.run("contact-id","id",id);
+        if(!App.failure(contact).isEmpty()){say(App.failure(contact));return;}
+        String full=own?id:App.value(contact,"text");
+        if(full.isEmpty()){say("ID недоступен");return;}
+        TextView value=text(full,16,ink);value.setTextIsSelectable(true);
+        new AlertDialog.Builder(this).setTitle(own?"Мой ID":"ID контакта").setView(value)
+            .setPositiveButton(own?"Скопировать мой ID":"Скопировать ID контакта",(d,w)->copy(full))
+            .setNegativeButton("Закрыть",null).show();
+    }
+    void diagnostics(String id){
+        App.worker.execute(()->{
+            JSONObject r=App.run("diagnostics","id",id);
+            App.ui.post(()->{
+                if(!visible||!peer.equals(id))return;
+                if(!App.failure(r).isEmpty()){say(App.failure(r));return;}
+                TextView detail=text(App.value(r,"text"),13,ink);detail.setTextIsSelectable(true);
+                ScrollView sv=new ScrollView(this);sv.addView(detail);
+                new AlertDialog.Builder(this).setTitle("Диагностика связи").setView(sv)
+                  .setPositiveButton("Проверить связь",(d,w)->send("check-link","id",id))
+                  .setNeutralButton("Обновить",(d,w)->diagnostics(id))
+                  .setNegativeButton("Закрыть",null).show();
+            });
+        });
+    }
+    void profiles(){
+        App.worker.execute(()->{
+            JSONObject r=App.run("profiles");
+            App.ui.post(()->{
+                if(!visible)return;
+                if(!App.failure(r).isEmpty()){say(App.failure(r));return;}
+                JSONArray list=r.optJSONArray("profiles");
+                if(list==null)return;
+                String[] names=new String[list.length()+1];
+                names[0]="Создать отдельный профиль";
+                for(int i=0;i<list.length();i++)names[i+1]=list.optJSONObject(i).optString("title");
+                new AlertDialog.Builder(this).setTitle("Профили").setItems(names,(d,i)->{
+                    String tag=i==0?"":list.optJSONObject(i-1).optString("tag");
+                    new AlertDialog.Builder(this).setTitle(names[i]).setMessage(i==0?
+                      "Появится новый ID и пустой список чатов. История и контакты сохранятся в прежнем профиле. Вернуться можно через «Профили».":
+                      "После перезапуска откроется выбранный профиль. Текущая история сохранится.")
+                    .setPositiveButton(i==0?"Создать":"Выбрать",(dialog,w)->switchProfile(tag))
+                    .setNegativeButton("Отмена",null).show();
+                }).setNegativeButton("Закрыть",null).show();
+            });
+        });
+    }
+    void switchProfile(String tag){
+        App.worker.execute(()->{
+            JSONObject r=App.run(tag.isEmpty()?"create-profile":"switch-profile","tag",tag);
+            App.ui.post(()->{
+                if(!App.failure(r).isEmpty())say(App.failure(r));
+                else restart();
+            });
+        });
+    }
+    void restart(){
+        App.error="Профиль выбран. Откройте PeerTalk снова.";
+        if(visible)new AlertDialog.Builder(this).setMessage(App.error).setCancelable(false)
+            .setPositiveButton("Закрыть",(d,w)->{finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());}).show();
+        else {finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());}
+    }
     void add(){
-        EditText id=input("ID или приглашение PTI2…");
-        new AlertDialog.Builder(this).setTitle("Добавить контакт").setView(id)
+        EditText id=input("Полный ID или приглашение PTI2…");
+        LinearLayout panel=box(false);panel.addView(id);
+        TextView preview=text("Вставьте ID друга",14,green);panel.addView(preview);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить друга").setView(panel)
           .setPositiveButton("Добавить",(d,w)->send("add","text",id.getText().toString()))
           .setNegativeButton("Отмена",null).show();
+        Button ok=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setEnabled(false);
+        id.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable s){
+                String code=s.toString();
+                ok.setEnabled(false);
+                if(code.trim().isEmpty()){preview.setText("Вставьте ID друга");return;}
+                JSONObject r=App.run("preview","text",code);
+                String error=App.failure(r);
+                preview.setTextColor(error.isEmpty()?green:berry);
+                preview.setText(error.isEmpty()?App.value(r,"text"):error);
+                ok.setEnabled(error.isEmpty()&&!App.value(r,"text").isEmpty());
+            }
+        });
     }
     void group(){
         LinearLayout panel=box(false);EditText name=input("Название");panel.addView(name);
@@ -247,6 +373,7 @@ public final class Main extends Activity {
         Spinner echo=choice(p,new String[]{"Эхо · выкл.","Эхо · авто","Эхо · вкл."},"echo");
         Spinner noise=choice(p,new String[]{"Шум · выкл.","Шум · лёгкое","Шум · стандарт"},"noise");
         CheckBox gain=new CheckBox(this);gain.setText("Автоусиление");gain.setChecked(snapshot.optBoolean("agc"));p.addView(gain);
+        p.addView(button("Профили",this::profiles));
         p.addView(button("Проверить сеть",()->send("retry")));
         p.addView(button("Сохранить профиль",()->document(true)));
         p.addView(button("Восстановить из копии",()->document(false)));
@@ -256,17 +383,48 @@ public final class Main extends Activity {
             "noise",noise.getSelectedItemPosition(),"agc",gain.isChecked())).setNegativeButton("Закрыть",null).show();
     }
     boolean allowed(String p){return checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED;}
-    void start(String action){
-        pending=action;pendingId=peer;
-        if(!allowed(Manifest.permission.RECORD_AUDIO)){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},20);return;}
-        startForegroundService(new Intent(this,CallService.class).setAction(action).putExtra("id",pendingId));
+    String check(CallRequest request){
+        if(!request.valid())return "Звонок недоступен. Проверьте адресата.";
+        return App.failure(App.run("check-"+request.action,"id",request.id,"ticket",request.ticket));
     }
-    void service(String action){startService(new Intent(this,CallService.class).setAction(action));}
+    void reject(CallRequest request,String reason){
+        if(request.incoming()&&!request.ticket.isEmpty())send("end","ticket",request.ticket);
+        say(reason);
+    }
+    void start(CallRequest request){
+        if(pending!=null||waitingPermission)return;
+        String error=check(request);
+        if(!error.isEmpty()){reject(request,error);return;}
+        pending=request;
+        if(!allowed(Manifest.permission.RECORD_AUDIO)){
+            waitingPermission=true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},20);
+        }else resumeCall();
+    }
+    void resumeCall(){
+        if(!visible||waitingPermission||pending==null)return;
+        CallRequest request=pending;pending=null;
+        if(!allowed(Manifest.permission.RECORD_AUDIO)){reject(request,"Для звонка нужен доступ к микрофону");return;}
+        String error=check(request);
+        if(!error.isEmpty()){reject(request,error);return;}
+        try{
+            startForegroundService(new Intent(this,CallService.class).setAction(request.action)
+                .putExtra("id",request.id).putExtra("ticket",request.ticket));
+        }catch(RuntimeException e){reject(request,"Система не разрешила запуск звонка");}
+    }
+    void service(String action,String ticket){
+        try{startService(new Intent(this,CallService.class).setAction(action).putExtra("ticket",ticket));}
+        catch(RuntimeException e){say("Не удалось изменить показ экрана");}
+    }
     @Override public void onRequestPermissionsResult(int code,String[] names,int[] results){
         super.onRequestPermissionsResult(code,names,results);
-        if(code==20){
-            if(allowed(Manifest.permission.RECORD_AUDIO)&&peer.equals(pendingId))start(pending);else say("Звонок требует разрешения микрофона");
-        }
+        if(code!=20)return;
+        waitingPermission=false;
+        if(pending==null)return;
+        if(results.length==0||results[0]!=PackageManager.PERMISSION_GRANTED){
+            CallRequest request=pending;pending=null;
+            reject(request,"Для звонка нужен доступ к микрофону");
+        }else resumeCall();
     }
     void routes(JSONArray peers){
         AudioManager audio=getSystemService(AudioManager.class);
@@ -295,11 +453,11 @@ public final class Main extends Activity {
         ScrollView sv=new ScrollView(this);sv.addView(p);
         new AlertDialog.Builder(this).setTitle("Устройства и громкость").setView(sv).setPositiveButton("Готово",null).show();
     }
-    void project(){
+    void project(String ticket){
         CheckBox audio=new CheckBox(this);audio.setText("Передавать разрешённый звук приложений");audio.setEnabled(Build.VERSION.SDK_INT>=29);
         new AlertDialog.Builder(this).setTitle("Показ участникам звонка").setMessage("Скройте личные данные и уведомления до начала показа.")
           .setView(audio).setPositiveButton("Выбрать экран",(d,w)->{
-              systemSound=audio.isChecked();
+              captureTicket=ticket;systemSound=audio.isChecked();
               startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),40);
           }).setNegativeButton("Отмена",null).show();
     }
@@ -311,13 +469,20 @@ public final class Main extends Activity {
     @Override protected void onActivityResult(int code,int status,Intent data){
         super.onActivityResult(code,status,data);
         if(status!=RESULT_OK||data==null)return;
-        if(code==40){startForegroundService(new Intent(this,CallService.class).setAction("capture").putExtra("token",data).putExtra("sound",systemSound));return;}
+        if(code==40){
+            if(!captureTicket.isEmpty()&&captureTicket.equals(App.value(App.run("service"),"ticket"))){
+                try{startForegroundService(new Intent(this,CallService.class).setAction("capture").putExtra("token",data)
+                        .putExtra("ticket",captureTicket).putExtra("sound",systemSound));}
+                catch(RuntimeException e){say("Показ экрана недоступен");}
+            }
+            captureTicket="";return;
+        }
         if((code!=41&&code!=42)||data.getData()==null)return;
         Uri uri=data.getData();
         EditText pass=input("Пароль · минимум 12 символов");
         pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         new AlertDialog.Builder(this).setTitle(code==41?"Защитить профиль":"Восстановить профиль")
-          .setMessage("Переносятся ID, имя и аватар. Перед восстановлением закройте PeerTalk на предыдущем устройстве. Используйте ID только на одном устройстве.")
+          .setMessage("Это перенос того же ID, имени и аватара. Для нового ID создайте отдельный профиль. Перед восстановлением закройте PeerTalk на предыдущем устройстве. Используйте ID только на одном устройстве.")
           .setView(pass).setNegativeButton("Отмена",null).setPositiveButton(code==41?"Экспорт":"Восстановить",(d,w)->{
               String secret=pass.getText().toString();pass.setText("");
               App.worker.execute(()->backup(code,uri,secret));
@@ -327,7 +492,7 @@ public final class Main extends Activity {
         try{
             if(code==41){
                 JSONObject r=App.run("backup","pass",secret);
-                if(r.has("error")){App.ui.post(()->say(r.optString("error")));return;}
+                if(!App.failure(r).isEmpty()){App.ui.post(()->say(App.failure(r)));return;}
                 try(OutputStream os=getContentResolver().openOutputStream(uri,"wt")){os.write(Base64.decode(r.optString("data"),Base64.DEFAULT));}
                 App.ui.post(()->say("Зашифрованный профиль сохранён"));
             }else{
@@ -338,9 +503,8 @@ public final class Main extends Activity {
                 }
                 JSONObject r=App.run("restore","pass",secret,"data",Base64.encodeToString(buf.toByteArray(),Base64.NO_WRAP));
                 App.ui.post(()->{
-                    if(r.has("error"))say(r.optString("error"));
-                    else if(visible)new AlertDialog.Builder(this).setMessage("Профиль восстановлен. Закройте приложение и откройте его снова.")
-                        .setCancelable(false).setPositiveButton("Закрыть",(d,w)->{finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());}).show();
+                    if(!App.failure(r).isEmpty())say(App.failure(r));
+                    else restart();
                 });
             }
         }catch(Exception e){App.ui.post(()->say("Проверьте файл и пароль"));}

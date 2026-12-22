@@ -290,7 +290,7 @@ fn signed_packages() -> Result<()> {
         "PeerTalk-Setup.exe",
         "PeerTalk-Source.zip",
         "PeerTalk-x86_64.AppImage",
-        "peertalk_0.4.0_amd64.deb",
+        "peertalk_0.4.1_amd64.deb",
         "PeerTalk-ARM64-test.apk",
     ] {
         let binary = source.join(name);
@@ -335,6 +335,140 @@ fn receipt_isolation() -> Result<()> {
     assert!(db.next(&other)?.is_none());
     assert_eq!(db.next(&first)?.unwrap().body.uid, private.uid);
     drop(db);
+    std::fs::remove_dir_all(path)?;
+    Ok(())
+}
+
+#[test]
+fn independent_profiles_import_recovery_and_legacy_self() -> Result<()> {
+    use crate::{mobile, net::Core};
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("pt-check-{}", uid()));
+    let original = profiles::active(&root)?;
+    let mut db = Db::load(&original)?;
+    let id = display(db.id());
+    let friend = display(iroh::SecretKey::from_bytes(&random()).public());
+    let pasted = friend.to_lowercase().replace('-', "- \n");
+    ensure!(db.preview_target(&pasted)? == friend);
+    ensure!(db.preview_target(&brief(&friend)).is_err());
+    ensure!(db.add(&pasted)? == friend);
+    ensure!(db.preview_target(&friend).unwrap_err().to_string() == "Запрос в очереди");
+    db.change(&friend, Status::Friend)?;
+    ensure!(db.copy_id(None)? == id && db.copy_id(Some(&friend))? == friend);
+    ensure!(db.copy_id(Some(&id)).is_err() && db.copy_id(Some(&brief(&friend))).is_err());
+    ensure!(
+        db.new_room("group".into(), String::new(), vec![id.clone()])
+            .is_err()
+    );
+    ensure!(db.preview_target(&friend).unwrap_err().to_string() == "Контакт уже добавлен");
+    db.record(&friend, &Body::new("kept".into()), true, "")?;
+    let entry = db.contacts[&friend].clone();
+    ensure!(db.set(&id, entry.clone()).is_err());
+    let packet = seal(&db.keys.key, &id, &serde_json::to_vec(&entry)?)?;
+    let sql = rusqlite::Connection::open(original.join("peertalk.db"))?;
+    sql.execute(
+        "INSERT INTO objects (id,data) VALUES (?,?)",
+        rusqlite::params![id, packet],
+    )?;
+    drop(sql);
+    let pass = uid();
+    let backup = Backup {
+        seed: db.keys.secret.to_bytes(),
+        name: db.profile.name.clone(),
+        avatar: String::new(),
+    }
+    .export(&pass)?;
+    let invite = invitation(
+        &db.keys.secret,
+        Routes {
+            udp: vec!["192.168.1.25:54321".parse()?],
+            tcp: vec![],
+            until: chrono::Utc::now().timestamp() + 600,
+        },
+    )?;
+    drop(db);
+    let db = Db::load(&profiles::active(&root)?)?;
+    ensure!(display(db.id()) == id && db.status(&id).is_none() && !db.contacts.contains_key(&id));
+    ensure!(db.history(&friend, 10, "kept")?.len() == 1);
+    let sql = rusqlite::Connection::open(original.join("peertalk.db"))?;
+    ensure!(
+        sql.query_row("SELECT count(*) FROM objects WHERE id=?", [&id], |r| r
+            .get::<_, i32>(0))?
+            == 1
+    );
+    drop(sql);
+    drop(db);
+    profiles::create(&root, None)?;
+    let second = profiles::active(&root)?;
+    let alt = Db::load(&second)?;
+    let other = display(alt.id());
+    ensure!(other != id && alt.contacts.is_empty() && alt.history(&friend, 10, "")?.is_empty());
+    drop(alt);
+    let imported = Backup::import(&backup, &pass)?;
+    profiles::create(&root, Some(&imported))?;
+    let mut db = Db::load(&profiles::active(&root)?)?;
+    ensure!(display(db.id()) == id && db.contacts.is_empty());
+    for value in [&id, &id.to_lowercase(), &invite] {
+        ensure!(db.preview_target(value).unwrap_err().to_string() == "Это ваш ID");
+        ensure!(db.add(value).unwrap_err().to_string() == "Это ваш ID");
+    }
+    let c = Core::new(db, |_| {});
+    for target in ["", &id, &id.to_lowercase(), &friend, "g-missing"] {
+        for action in ["check-call", "call", "check-answer", "answer"] {
+            ensure!(mobile::call(&c, action, target, "outdated").is_err());
+        }
+    }
+    ensure!(c.sound.info().is_none());
+    ensure!(
+        c.sound
+            .start(&c, id.clone(), vec![id.clone()], false)
+            .is_err()
+    );
+    ensure!(c.sound.invite(&c, id.clone()).is_err());
+    drop(c);
+    ensure!(profiles::choices(&root)?.len() == 3);
+    ensure!(profiles::switch(&root, "..").is_err());
+    profiles::switch(&root, "default")?;
+    let restored = Db::load(&profiles::active(&root)?)?;
+    ensure!(display(restored.id()) == id && restored.status(&friend) == Some(Status::Friend));
+    ensure!(restored.history(&friend, 10, "kept")?.len() == 1);
+    drop(restored);
+    let file = original.join("keys.dpapi");
+    let tmp = original.join("keys.held");
+    fs::rename(&file, &tmp)?;
+    ensure!(profiles::active(&root).is_err() && Db::load(&original).is_err() && !file.exists());
+    fs::write(&file, b"damaged")?;
+    ensure!(Db::load(&original).is_err() && fs::read(&file)? == b"damaged");
+    fs::remove_file(&file)?;
+    fs::rename(tmp, file)?;
+    fs::write(root.join("current"), "invalid")?;
+    ensure!(profiles::active(&root).is_err());
+    profiles::switch(&root, "default")?;
+    ensure!(display(Db::load(&profiles::active(&root)?)?.id()) == id);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn android_poll_does_not_consume_errors() -> Result<()> {
+    use crate::{mobile::*, net::Core};
+    let path = std::env::temp_dir().join(format!("pt-check-{}", uid()));
+    let c = Core::new(Db::load(&path)?, |_| {});
+    let q = Notices::new();
+    for v in ["", " null ", "  ", "NULL"] {
+        q.push(v.into());
+    }
+    ensure!(q.pop().get("notice").is_none());
+    q.push("Ошибка микрофона".into());
+    q.push("Нет связи".into());
+    for _ in 0..3 {
+        ensure!(service(&c).get("notice").is_none());
+        ensure!(state(&c, "", 0, 1)?.get("notice").is_none());
+    }
+    ensure!(q.pop()["notice"] == "Ошибка микрофона");
+    ensure!(q.pop()["notice"] == "Нет связи");
+    ensure!(q.pop().get("notice").is_none());
+    drop(c);
     std::fs::remove_dir_all(path)?;
     Ok(())
 }

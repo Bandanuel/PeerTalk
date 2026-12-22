@@ -50,7 +50,7 @@ fn decode(d: &mut OpusDecoder, b: &[u8]) -> Result<Vec<f32>> {
 pub struct Audio {
     record: Mutex<Option<SyncSender<bool>>>,
     call: Mutex<Option<Call>>,
-    last_invite: Mutex<Option<Instant>>,
+    invites: Mutex<VecDeque<Instant>>,
     pub level: AtomicUsize,
     pub underruns: AtomicUsize,
     pub loss: AtomicUsize,
@@ -392,6 +392,7 @@ fn signal(c: &crate::net::Core, id: &str, kind: u8, nonce: [u8; 8], packet: &[u8
         let _ = l.conn.send_datagram(frame(kind, nonce, packet).into());
     }
 }
+pub const TEXT_ONLY: &str = "Переписка доступна, звонок недоступен";
 impl Audio {
     pub fn diagnostics(&self, c: &crate::net::Core) -> String {
         let peers = self.peers();
@@ -508,9 +509,10 @@ impl Audio {
         }
         v.departed.insert(id.to_owned());
         let close = v.peers.is_empty() || v.stage == 2 && v.peer == id;
+        let nonce = v.nonce;
         drop(slot);
         if close {
-            self.end(c)
+            self.end_if(c, Some(&data_encoding::HEXLOWER.encode(&nonce)))
         }
     }
     pub fn stop_share(&self) {
@@ -533,17 +535,36 @@ impl Audio {
         }
     }
     pub fn end(&self, c: &crate::net::Core) {
-        let old = self.call.lock().unwrap().take();
+        self.end_if(c, None)
+    }
+    fn remember_end(&self, nonce: [u8; 8]) {
+        let mut recent = self.recent.lock().unwrap();
+        if !recent.iter().any(|(n, _)| *n == nonce) {
+            recent.push_back((nonce, Instant::now()));
+            if recent.len() > 32 {
+                recent.pop_front();
+            }
+        }
+    }
+    pub fn end_if(&self, c: &crate::net::Core, ticket: Option<&str>) {
+        let old = {
+            let mut slot = self.call.lock().unwrap();
+            if ticket.is_some_and(|t| {
+                slot.as_ref()
+                    .is_none_or(|v| data_encoding::HEXLOWER.encode(&v.nonce) != t)
+            }) {
+                return;
+            }
+            if let Some(v) = slot.as_ref() {
+                self.remember_end(v.nonce);
+            }
+            slot.take()
+        };
         if let Some(v) = old {
             self.camera.store(false, Relaxed);
             self.chime.store(0, Relaxed);
             self.stop_share();
             self.level.store(0, Relaxed);
-            let mut recent = self.recent.lock().unwrap();
-            recent.push_back((v.nonce, Instant::now()));
-            if recent.len() > 32 {
-                recent.pop_front();
-            }
             for id in v.peers.keys() {
                 confirm(c, id, 22, v.nonce, &[]);
                 for _ in 0..3 {
@@ -553,33 +574,77 @@ impl Audio {
             c.changed()
         }
     }
+    fn validate_peer(c: &Shared, id: &str) -> Result<()> {
+        let db = c.db();
+        db.remote(id)?;
+        ensure!(
+            db.status(id) == Some(crate::db::Status::Friend),
+            "Контакт недоступен. Проверьте подтверждение дружбы."
+        );
+        drop(db);
+        ensure!(
+            c.voice_path(id),
+            if c.connected(id) {
+                TEXT_ONLY
+            } else {
+                "Собеседник недоступен. Проверьте связь."
+            }
+        );
+        Ok(())
+    }
+    pub fn targets(&self, c: &Shared, id: &str, video: bool) -> Result<Vec<String>> {
+        ensure!(self.info().is_none(), "Уже есть звонок");
+        if !id.starts_with("g-") {
+            Self::validate_peer(c, id)?;
+            return Ok(vec![id.to_owned()]);
+        }
+        ensure!(!video, "Камера доступна только в личных звонках");
+        let db = c.db();
+        let room = db.rooms.get(id).context("Группа недоступна")?;
+        let mut peers = Vec::new();
+        let mut text = false;
+        for k in &room.members {
+            if db.room_access(id, k) && db.remote(k).is_ok() {
+                text |= c.connected(k);
+                if c.voice_path(k) {
+                    peers.push(k.clone())
+                }
+            }
+        }
+        ensure!(
+            !peers.is_empty(),
+            if text {
+                TEXT_ONLY
+            } else {
+                "Нет доступных участников для звонка"
+            }
+        );
+        Ok(peers)
+    }
     pub fn dial(&self, c: &Shared, id: &str, video: bool) -> Result<()> {
-        let peers = if id.starts_with("g-") {
-            ensure!(!video, "Камера доступна только в личных звонках");
-            let db = c.db();
-            let r = db.rooms.get(id).context("Нет группы")?;
-            r.members
-                .iter()
-                .filter(|k| db.room_access(id, k) && c.mesh(k))
-                .cloned()
-                .collect()
-        } else {
-            vec![id.to_owned()]
-        };
-        self.start(c, id.to_string(), peers, video)
+        let peers = self.targets(c, id, video)?;
+        self.start(c, id.into(), peers, video)
     }
     pub fn start(&self, c: &Shared, label: String, ids: Vec<String>, video: bool) -> Result<()> {
         ensure!(
-            !ids.is_empty()
-                && ids.len() <= 7
-                && (!video || ids.len() == 1)
-                && ids.iter().all(|k| c.mesh(k)),
-            "Для звонка нужны друзья в сети с PeerTalk 0.3 и QUIC."
+            !ids.is_empty() && ids.len() <= 7 && (!video || ids.len() == 1),
+            "Проверьте список участников"
+        );
+        for (i, k) in ids.iter().enumerate() {
+            Self::validate_peer(c, k)?;
+            ensure!(!ids[..i].contains(k), "Участник уже выбран");
+            if label.starts_with("g-") {
+                ensure!(c.db().room_access(&label, k), "Участник вышел из группы")
+            }
+        }
+        ensure!(
+            label.starts_with("g-") || ids.contains(&label),
+            "Проверьте адресата звонка"
         );
         self.begin(c, label, ids, random(), 1, video)
     }
     pub fn invite(&self, c: &Shared, id: String) -> Result<()> {
-        ensure!(c.mesh(&id), "Нужен контакт в сети с версией 0.3.");
+        Self::validate_peer(c, &id)?;
         let mut guard = self.call.lock().unwrap();
         let v = guard.as_mut().context("Нет разговора")?;
         ensure!(
@@ -609,6 +674,17 @@ impl Audio {
         {
             let mut slot = self.call.lock().unwrap();
             ensure!(slot.is_none(), "Уже есть звонок");
+            if stage == 2 {
+                ensure!(
+                    !self
+                        .recent
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(k, t)| *k == nonce && t.elapsed().as_secs() < 60),
+                    "Звонок завершён"
+                );
+            }
             self.underruns.store(0, Relaxed);
             self.bitrate.store(0, Relaxed);
             self.loss.store(0, Relaxed);
@@ -646,7 +722,8 @@ impl Audio {
                 if let Err(e) = result {
                     c.notice(e.to_string());
                 }
-                c.sound.end(&c);
+                c.sound
+                    .end_if(&c, Some(&data_encoding::HEXLOWER.encode(&nonce)));
             }
         });
         Ok(())
@@ -658,19 +735,54 @@ impl Audio {
             .as_ref()
             .is_some_and(|v| v.nonce == n)
     }
-    pub fn answer(&self, c: &Shared) {
-        if let Some(v) = self.call.lock().unwrap().as_mut().filter(|v| v.stage == 2) {
+    #[cfg(any(test, target_os = "android"))]
+    pub fn identity(&self) -> Option<(String, u8, String)> {
+        self.call.lock().unwrap().as_ref().map(|v| {
+            (
+                v.peer.clone(),
+                v.stage,
+                data_encoding::HEXLOWER.encode(&v.nonce),
+            )
+        })
+    }
+    pub fn answer_exact(&self, c: &Shared, id: &str, ticket: &str, accept: bool) -> Result<()> {
+        Self::validate_peer(c, id)?;
+        let mut slot = self.call.lock().unwrap();
+        let v = slot
+            .as_mut()
+            .filter(|v| {
+                v.stage == 2 && v.peer == id && data_encoding::HEXLOWER.encode(&v.nonce) == ticket
+            })
+            .context("Входящий звонок уже завершён")?;
+        if accept {
             v.stage = 3;
             v.started = Instant::now();
             self.camera.store(v.video, Relaxed);
+            drop(slot);
+            c.changed()
         }
-        c.changed()
+        Ok(())
+    }
+    pub fn answer(&self, c: &Shared) {
+        let target = self
+            .call
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|v| v.stage == 2)
+            .map(|v| (v.peer.clone(), data_encoding::HEXLOWER.encode(&v.nonce)));
+        if let Some((id, ticket)) = target
+            && let Err(err) = self.answer_exact(c, &id, &ticket, true)
+        {
+            self.end_if(c, Some(&ticket));
+            c.notice(err.to_string());
+        }
     }
     pub fn packet(&self, c: &Shared, id: &str, conn: &Connection, b: &[u8]) {
         if !(9..=1000).contains(&b.len()) || conn.alpn() != crate::net::MESH {
             return;
         }
-        let n = b[1..9].try_into().unwrap();
+        let n: [u8; 8] = b[1..9].try_into().unwrap();
         if matches!(b[0], 23 | 24) {
             if !(15..=525).contains(&b.len()) || self.deaf.load(Relaxed) {
                 return;
@@ -705,11 +817,14 @@ impl Audio {
                 let empty = v.peers.is_empty() || v.stage == 2 && id == v.peer;
                 drop(slot);
                 if empty {
-                    self.end(c)
+                    self.end_if(c, Some(&data_encoding::HEXLOWER.encode(&n)))
                 } else {
                     c.changed();
                     c.notice("Участник вышел из разговора")
                 }
+            } else if slot.as_ref().is_none_or(|v| v.nonce != n) {
+                // Reliable control and datagrams can arrive out of order.
+                self.remember_end(n);
             }
             return;
         }
@@ -728,13 +843,13 @@ impl Audio {
         let (me, allowed, dnd) = {
             let db = c.db();
             let me = display(db.id());
-            if db.status(id) != Some(crate::db::Status::Friend) {
+            if db.remote(id).is_err() || db.status(id) != Some(crate::db::Status::Friend) {
                 return;
             }
             let allowed = msg
                 .roster
                 .iter()
-                .filter(|p| db.status(p) == Some(crate::db::Status::Friend))
+                .filter(|p| db.remote(p).is_ok() && db.status(p) == Some(crate::db::Status::Friend))
                 .cloned()
                 .collect::<Vec<_>>();
             (me, allowed, db.quiet(id))
@@ -757,8 +872,9 @@ impl Audio {
                     && v.video == msg.video
                     && n < v.nonce
                 {
+                    let old = data_encoding::HEXLOWER.encode(&v.nonce);
                     drop(slot);
-                    self.end(c);
+                    self.end_if(c, Some(&old));
                 } else {
                     signal(c, id, 22, n, &[]);
                     return;
@@ -777,12 +893,16 @@ impl Audio {
                 signal(c, id, 22, n, &[]);
                 return;
             }
-            let mut last = self.last_invite.lock().unwrap();
-            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            // A new call can follow a hang-up immediately. Replays are rejected
+            // by nonce above. Bound bursts independently of the last call.
+            let mut invites = self.invites.lock().unwrap();
+            invites.retain(|t| t.elapsed() < Duration::from_secs(10));
+            if invites.len() >= 8 {
+                signal(c, id, 22, n, &[]);
                 return;
             }
-            *last = Some(Instant::now());
-            drop(last);
+            invites.push_back(Instant::now());
+            drop(invites);
             let mut ids = vec![id.to_string()];
             ids.extend(allowed.into_iter().filter(|p| p != id));
             if self.begin(c, id.to_string(), ids, n, 2, msg.video).is_err() {
@@ -827,16 +947,32 @@ impl Audio {
             }
         }
     }
+    #[cfg(test)]
+    pub fn simulate_no_answer(&self) {
+        let mut slot = self.call.lock().unwrap();
+        let v = slot.as_mut().unwrap();
+        assert_eq!(v.stage, 1);
+        for peer in v.peers.values_mut() {
+            peer.seen = Instant::now() - Duration::from_secs(36);
+        }
+    }
     fn pulse(&self, c: &Shared, n: [u8; 8]) -> Result<u8> {
         let mut slot = self.call.lock().unwrap();
         let v = slot
             .as_mut()
             .filter(|v| v.nonce == n)
             .context("Звонок завершён")?;
-        v.peers
-            .retain(|_, p| p.seen.elapsed().as_secs() < if p.joined { 55 } else { 35 });
-        ensure!(!v.peers.is_empty(), "Нет ответа от участников");
+        // Keep the last recipient until end_if can send the cancellation.
+        let now = Instant::now();
+        let active = |p: &Peer| {
+            now.saturating_duration_since(p.seen).as_secs() < if p.joined { 55 } else { 35 }
+        };
+        ensure!(v.peers.values().any(active), "Нет ответа от участников");
+        v.peers.retain(|_, p| active(p));
         let stage = v.stage;
+        if v.peers.keys().all(|k| !c.voice_path(k)) && v.peers.keys().any(|k| c.connected(k)) {
+            bail!(TEXT_ONLY)
+        }
         if stage == 2 {
             return Ok(stage);
         }

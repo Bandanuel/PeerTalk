@@ -678,6 +678,11 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                     speaker = o.and_then(output).ok();
                 }
                 warned = mic.is_none() || speaker.is_none();
+                if cfg!(target_os = "android") && warned {
+                    bail!(
+                        "Не удалось открыть микрофон или динамик. Проверьте разрешения и устройство звука."
+                    );
+                }
                 if !old && warned {
                     c.notice("Нет микрофона или наушников. Проверьте «Голос и видео». Переподключение автоматически.");
                 }

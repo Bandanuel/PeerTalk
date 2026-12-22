@@ -117,6 +117,7 @@ impl Core {
         tokio::select! {_=sleep(Duration::from_secs(20))=>(),_=self.retry.notified()=>()}
     }
     pub fn refresh_routes(&self) {
+        self.trace("", "ROUTES_RESET");
         self.routing.reset();
         self.generation.send_replace(());
         self.dial.notify_one();
@@ -165,6 +166,11 @@ impl Core {
         self.log(s);
         *self.network.lock().unwrap() = s.into();
         (self.emit)(Event::Network(s.into()))
+    }
+    pub fn voice_path(&self, id: &str) -> bool {
+        self.online(id).is_some_and(|v| {
+            v.conn.alpn() == MESH && v.conn.max_datagram_size().is_some_and(|n| n >= 525)
+        })
     }
     pub fn mesh(&self, id: &str) -> bool {
         self.online(id).is_some_and(|v| v.conn.alpn() == MESH)
@@ -368,14 +374,41 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
                     c.routing.reset();
                     c.dial.notify_one();
                 }
+                if now != connected {
+                    c.trace(
+                        "",
+                        if now {
+                            "RELAY_CONNECTED"
+                        } else {
+                            "RELAY_DISCONNECTED"
+                        },
+                    );
+                }
                 connected = now;
-                c.state(relay_status(
+                let summary = relay_status(
                     now,
                     states.iter().any(|s| s.auth_denied_reason().is_some()),
                     states.iter().any(|s| s.is_protocol_incompatible()),
                     states.iter().any(|s| s.last_error().is_some()),
                     since.elapsed(),
-                ));
+                );
+                if !now && summary != *c.network.lock().unwrap() {
+                    c.trace(
+                        "",
+                        if states.iter().any(|s| s.auth_denied_reason().is_some()) {
+                            "RELAY_DENIED"
+                        } else if states.iter().any(|s| s.is_protocol_incompatible()) {
+                            "RELAY_PROTOCOL_MISMATCH"
+                        } else if states.iter().any(|s| s.last_error().is_some()) {
+                            "RELAY_ERROR"
+                        } else if since.elapsed() >= Duration::from_secs(15) {
+                            "RELAY_WAIT"
+                        } else {
+                            "RELAY_SEARCH"
+                        },
+                    );
+                }
+                c.state(summary);
                 states = tokio::select! {
                     change=watch.updated()=>match change {Ok(v)=>v,Err(_)=>break},
                     _=sleep(Duration::from_secs(15).saturating_sub(since.elapsed())),if !now && since.elapsed()<Duration::from_secs(15)=>watch.get(),
@@ -402,7 +435,10 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
             let c = c.clone();
             tokio::spawn(async move {
                 let _slot = slot;
-                if let Ok(Ok(conn)) = timeout(Duration::from_secs(12), incoming).await {
+                if let Ok(Ok(conn)) = timeout(Duration::from_secs(12), incoming).await
+                    && matches!(negotiate(&c, &conn, false).await, Ok(true))
+                {
+                    drop(_slot);
                     let _ = session(c, conn, false).await;
                 }
             });
@@ -438,31 +474,42 @@ fn check_profile(name: &str, avatar: &str) -> Result<()> {
     );
     Ok(())
 }
-async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
+async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<bool> {
     let id = display(conn.remote_id());
+    c.db().remote(&id)?;
+    c.trace(&id, "QUIC_AUTH_OK");
     if conn.alpn() != ALPN && conn.alpn() != MESH {
         c.routing.incompatible(&id);
         if c.db().contacts.contains_key(&id) {
             c.changed();
         }
+        c.trace(&id, "QUIC_PROTOCOL_MISMATCH");
         conn.close(2u32.into(), b"PeerTalk 0.2 required");
-        return Ok(());
+        anyhow::bail!("Версия протокола недоступна");
     }
     if c.db().profile.presence == 2 {
         conn.close(0u32.into(), b"offline");
-        return Ok(());
+        return Ok(false);
     }
     if c.db().status(&id) == Some(Status::Blocked) {
         conn.close(0u32.into(), b"closed");
-        return Ok(());
+        return Ok(false);
     }
+    c.trace(
+        &id,
+        if conn.alpn() == MESH {
+            "QUIC_PROTOCOL_3"
+        } else {
+            "QUIC_PROTOCOL_2"
+        },
+    );
     let exchange = async {
         let (mut s, mut r) = if outbound {
             conn.open_bi().await?
         } else {
             conn.accept_bi().await?
         };
-        let ok = sync::handshake(&c, &id, outbound, &mut s, &mut r).await?;
+        let ok = sync::handshake(c, &id, outbound, &mut s, &mut r).await?;
         s.finish()?;
         if !outbound && !ok {
             let _ = s.stopped().await;
@@ -472,17 +519,23 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
     let ok = match timeout(Duration::from_secs(15), exchange).await {
         Ok(Ok(ok)) => ok,
         _ => {
+            c.trace(&id, "QUIC_CONTACT_HANDSHAKE_FAILED");
             conn.close(0u32.into(), b"handshake");
             anyhow::bail!("Нет подтверждения")
         }
     };
-    c.remember(&id, &conn);
+    c.remember(&id, conn);
     c.routing.success(&id);
     if !ok {
         conn.close(0u32.into(), b"bye");
+        c.trace(&id, "CONTACT_WAIT_OR_DECLINED");
         c.changed();
-        return Ok(());
+        return Ok(false);
     }
+    Ok(true)
+}
+async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
+    let id = display(conn.remote_id());
     if c.db().status(&id) != Some(Status::Friend) {
         return Ok(());
     }
@@ -512,6 +565,14 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
     if let Some(l) = c.tcp.lock().unwrap().remove(&id) {
         l.stop.notify_one();
     }
+    c.trace(
+        &id,
+        if is_direct(&conn) {
+            "QUIC_DIRECT_READY"
+        } else {
+            "QUIC_READY"
+        },
+    );
     c.changed();
     tokio::select! {
      _=outbox(&c,&id,&conn,notify)=>(),
@@ -535,6 +596,7 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
         }
     };
     if removed {
+        c.trace(&id, "QUIC_LOST");
         c.sound.disconnected(&id);
         c.routing.lost(&id);
         c.dial.notify_one();
@@ -622,6 +684,9 @@ async fn transmit(
     }
     ensure!(matches!(reply, Reply::Ok), "Нет подтверждения");
     if let Some(e) = e {
+        if e.own {
+            c.trace(id, "MESSAGE_ACK")
+        }
         if !e.body.room.is_empty() {
             c.db().group_ack(id, &e.body)?;
         } else {
@@ -957,7 +1022,8 @@ async fn process(
             }
         }
         Packet::Item(b) => {
-            timeout(Duration::from_secs(300), receive(c, id, b, env.stamp, s, r)).await??
+            timeout(Duration::from_secs(300), receive(c, id, b, env.stamp, s, r)).await??;
+            c.trace(id, "MESSAGE_RECEIVED");
         }
         Packet::Read(uid, rev) => {
             ensure!(valid_uid(&uid), "Неверный ID");

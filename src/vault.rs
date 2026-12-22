@@ -66,7 +66,7 @@ pub fn parse(s: &str) -> Result<EndpointId> {
     ensure!(!cleaned.is_empty(), "Вставьте полный ID собеседника.");
     ensure!(
         !cleaned.contains('…') && !cleaned.contains("..."),
-        "Это сокращённый ID. Попросите собеседника нажать «Скопировать ID»."
+        "Нужен полный ID. Попросите друга выбрать «Скопировать мой ID»."
     );
     let body = cleaned
         .strip_prefix("PT-")
@@ -86,7 +86,7 @@ pub fn parse(s: &str) -> Result<EndpointId> {
     }
     ensure!(
         code.len() == 56,
-        "После PT- нужно 56 символов без дефисов. Сейчас {}. Скопируйте ID целиком.",
+        "Нужен полный ID. После PT- нужно 56 символов без дефисов. Сейчас {}. Скопируйте ID целиком.",
         code.len()
     );
     let b = BASE32_NOPAD
@@ -98,6 +98,13 @@ pub fn parse(s: &str) -> Result<EndpointId> {
     );
     EndpointId::from_bytes(b[..32].try_into()?)
         .map_err(|_| anyhow::anyhow!("Некорректный публичный ключ. Запросите новый ID."))
+}
+pub fn brief(id: &str) -> String {
+    if id.starts_with("PT-") && id.len() == 66 && id.is_ascii() {
+        format!("{}…{}", &id[..9], &id[62..])
+    } else {
+        String::new()
+    }
 }
 pub fn fingerprint(id: EndpointId) -> String {
     data_encoding::HEXUPPER
@@ -160,12 +167,22 @@ impl Keys {
         let path = dir.join("keys.dpapi");
         if !path.try_exists()? {
             ensure!(
-                !dir.join("peertalk.db").exists(),
-                "Отсутствует ключ существующей базы"
+                !dir.join("peertalk.db").try_exists()?
+                    && !dir.join("keys.new").try_exists()?
+                    && path.symlink_metadata().is_err(),
+                "Отсутствует ключ существующей базы. Верните исходный ключ и папку данных или восстановите ID из .ptbackup в отдельном профиле."
             );
             Self::create(dir, &random())?;
         }
-        let data = wrap(&fs::read(path)?, false)?;
+        Self::existing(dir)
+    }
+    pub fn existing(dir: &Path) -> Result<Self> {
+        let raw=fs::read(dir.join("keys.dpapi")).context("Не удалось прочитать ключ. Проверьте права доступа или восстановите профиль из .ptbackup.")?;
+        #[cfg(target_os = "linux")]
+        let hint = "Не удалось открыть ключ. Проверьте secret-tool, разблокируйте связку ключей или восстановите ID из .ptbackup.";
+        #[cfg(not(target_os = "linux"))]
+        let hint = "Не удалось открыть ключ. Проверьте системное хранилище и учётную запись или восстановите ID из .ptbackup.";
+        let data = wrap(&raw, false).context(hint)?;
         ensure!(data.len() == 64, "Повреждён ключ профиля");
         Ok(Self {
             secret: SecretKey::from_bytes(data[..32].try_into()?),
@@ -176,7 +193,16 @@ impl Keys {
         let mut b = Zeroizing::new(seed.to_vec());
         b.extend_from_slice(&random::<32>());
         let tmp = dir.join("keys.new");
-        fs::write(&tmp, wrap(&b, true)?.as_slice())?;
+        ensure!(
+            !dir.join("keys.dpapi").try_exists()? && !dir.join("peertalk.db").try_exists()?,
+            "Нельзя заменить ключ профиля"
+        );
+        let data = wrap(&b, true)?;
+        use std::io::Write;
+        let mut f = fs::File::create_new(&tmp)?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+        drop(f);
         fs::rename(tmp, dir.join("keys.dpapi"))?;
         Ok(())
     }
@@ -333,7 +359,7 @@ pub fn decode_target(text: &str) -> Result<(EndpointId, Option<Routes>)> {
     .context("Подпись приглашения неверна. Запросите новое приглашение.")?;
     ensure!(
         r.fresh() && r.until <= chrono::Utc::now().timestamp() + 3900,
-        "Приглашение истекло. Проверьте часы или запросите новое."
+        "Приглашение просрочено. Проверьте часы или запросите новое."
     );
     Ok((key, Some(r)))
 }

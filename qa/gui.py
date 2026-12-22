@@ -3,7 +3,7 @@ from pathlib import Path
 import os,sys,json,time,tempfile,subprocess as sp
 EXE=Path(os.environ['PT_AUDIT_EXE']).resolve(strict=True)
 ROOT=Path(tempfile.mkdtemp(prefix="PeerTalk-QA-"))
-print("Test results", ROOT)
+print("Using isolated test profiles")
 
 class UI:
  def __init__(self,exe,label,scale=1,reopen=None):
@@ -59,10 +59,10 @@ def keyboard():
   paste("Земляника 🍓");key("enter");assert state()["name"]=="Земляника 🍓"
   click(292,22);click(339,63);panel("add")
   paste("ABCD");key('home');key('right');key('del');key('end');key('left');key('back')
-  assert state()['preview']=='AD'
+  assert state()['idlen']==2 and 'начинаться' in state()['preview']
   key('a','ctrl');key('c','ctrl');assert a('clip')['text']=='AD'
   key('x','ctrl');assert not state()['preview']
-  key('z','ctrl');assert state()['preview']=='AD'
+  key('z','ctrl');assert state()['idlen']==2 and 'начинаться' in state()['preview']
   key('y','ctrl');assert not state()['preview']
   key('v','ctrl');key('tab');key('tab','shift');a("type","PT-0")
   key("enter");assert 'Цифра' in state()['problem'],state()['problem']
@@ -70,8 +70,8 @@ def keyboard():
   paste("PT-ABC");key("enter");assert "56" in state()["problem"]
   key("esc");panel("")
   click(130,201);a("decorated");click(665,302)
-  v=a.snap("normalized");assert v['valid'] and v['same'] and len(v['preview'])==66
-  click(444,455);assert "собственный" in state()["problem"]
+  v=a.snap("normalized");assert v['valid'] and v['same'] and v['preview']=='Это ваш ID'
+  click(444,455);assert "Это ваш ID" in state()["problem"]
   key('esc');click(394,24);panel('settings')
   click(350,179);assert not state()["beep"]
   click(420,452);paste("http://test.invalid");click(453,582);assert "HTTPS" in state()["problem"]

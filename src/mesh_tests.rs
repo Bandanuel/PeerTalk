@@ -27,7 +27,11 @@ async fn conference() -> Result<()> {
         let mut p = db.profile.clone();
         p.lan_only = true;
         p.lan = false;
-        p.name = format!("test {i}");
+        p.name = if i == 0 {
+            "Мой профиль".into()
+        } else {
+            format!("test {i}")
+        };
         db.configure(p)?;
         let c = Core::new(db, |_| {});
         c.sound.synthetic.store(true, Relaxed);
@@ -134,21 +138,63 @@ async fn conference() -> Result<()> {
     .await?;
     assert!(peers[3].db().history(&group, 10, "after leave")?.is_empty());
     assert!(!peers[4].db().rooms.contains_key(&group));
+    use crate::mobile;
+    let targets = a.sound.targets(a, &group, false)?;
+    ensure!(!targets.contains(&ids[0]) && !targets.contains(&ids[3]) && targets.len() == 2);
+    mobile::call(a, "check-call", &ids[1], "")?;
+    let outgoing = mobile::call(a, "call", &ids[1], "")?;
+    ensure!(outgoing["callId"] == ids[1]);
+    let old = outgoing["ticket"].as_str().unwrap();
+    until("call before cancellation", || {
+        mobile::service(b)["stage"] == 2
+    })
+    .await?;
+    mobile::call(a, "end", "", old)?;
+    until("cancel before answer", || mobile::service(b)["stage"] == 0).await?;
+    mobile::call(a, "call", &ids[1], "")?;
+    until("ring before timeout", || mobile::service(b)["stage"] == 2).await?;
+    a.sound.simulate_no_answer();
+    until("no answer releases both clients", || {
+        [a, b]
+            .iter()
+            .all(|client| mobile::service(client)["stage"] == 0)
+    })
+    .await?;
     for n in [2, 3, 4, 8] {
         for p in &peers[..n] {
             p.sound.received.store(0, Relaxed);
         }
         let start = Instant::now();
-        a.sound
-            .start(a, ids[1].clone(), ids[1..n].to_vec(), false)?;
+        if n == 2 {
+            mobile::call(a, "call", &ids[1], "")?;
+            mobile::call(a, "end", "", old)?;
+        } else {
+            a.sound
+                .start(a, ids[1].clone(), ids[1..n].to_vec(), false)?;
+        }
         until("ringing", || {
             peers[1..n]
                 .iter()
                 .all(|p| p.sound.info().is_some_and(|v| v.1 == 2))
         })
         .await?;
-        for p in &peers[1..n] {
-            p.sound.answer(p);
+        if n == 2 {
+            let input = mobile::state(b, &ids[2], 0, 1)?;
+            let ticket = input["ticket"].as_str().unwrap();
+            ensure!(
+                input["callId"] == ids[0]
+                    && input["call"].as_str().unwrap().contains(&brief(&ids[0]))
+                    && !input["call"].as_str().unwrap().contains("Мой профиль")
+            );
+            ensure!(mobile::call(b, "answer", &ids[2], ticket).is_err());
+            ensure!(mobile::call(b, "answer", &ids[0], old).is_err());
+            mobile::call(b, "check-answer", &ids[0], ticket)?;
+            ensure!(mobile::service(b)["stage"] == 2);
+            mobile::call(b, "answer", &ids[0], ticket)?;
+        } else {
+            for p in &peers[1..n] {
+                p.sound.answer(p);
+            }
         }
         until("every participant receives", || {
             peers[..n].iter().all(|p| {
@@ -222,6 +268,15 @@ async fn conference() -> Result<()> {
             );
         }
         a.sound.end(a);
+        if n == 2 {
+            until("finished before immediate redial", || {
+                mobile::service(b)["stage"] == 0
+            })
+            .await?;
+            mobile::call(a, "call", &ids[1], "")?;
+            until("immediate redial", || mobile::service(b)["stage"] == 2).await?;
+            a.sound.end(a);
+        }
         if n >= 3 {
             until("creator left", || {
                 peers[1..n].iter().all(|p| p.sound.peers().len() == n - 2)

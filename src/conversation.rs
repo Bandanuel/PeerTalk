@@ -119,7 +119,7 @@ impl Ui {
                 continue;
             }
             if matches!(key, "conference" | "call-invite")
-                && (!c.mesh(id) || current.contains_key(id))
+                && (!c.voice_path(id) || current.contains_key(id))
             {
                 continue;
             }
@@ -421,6 +421,9 @@ impl Ui {
         for id in std::iter::once(&me).chain(peers.keys()) {
             let myself = *id == me;
             let mut name = db.label(id);
+            if !myself && (name == "Мой профиль" || name.trim().is_empty()) {
+                name = format!("Собеседник · {}", crate::vault::brief(id));
+            }
             let vol = db
                 .profile
                 .prefs

@@ -57,7 +57,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
         p.relay = "https://127.0.0.1:1/".into();
         p.dht = false;
     }
-    p.lan = mode == "lan";
+    p.lan = matches!(mode.as_str(), "lan" | "auto");
     p.name = role.clone();
     db.configure(p)?;
     if a {
@@ -81,8 +81,8 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
         println!("OK backup, bad password, ID, damaged ciphertext, unsafe path & size");
     }
     let core = Core::new(db, |e| match e {
-        Event::Network(s) => println!("{s}"),
-        Event::Error(s) => println!("error: {s}"),
+        Event::Network(_) => (),
+        Event::Error(_) => println!("BACKGROUND_NOTICE"),
         _ => (),
     });
     let ep = start_with(core.clone(), mode == "relay").await?;
@@ -129,6 +129,12 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
     let text = fs::read_to_string(remote)?;
     let (peer, route) = text.split_once(' ').unwrap();
     let pk = parse(peer)?;
+    ensure!(pk != me, "Expected two independent profiles");
+    println!(
+        "{} {role} START {}",
+        chrono::Utc::now().format("%FT%T%.3fZ"),
+        brief(&id)
+    );
     if mode == "direct" || mode == "relay" {
         let addr = EndpointAddr::new(pk);
         let addr = if mode == "direct" {
@@ -175,9 +181,14 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
     until(|| core.connected(peer), "authenticated session").await?;
     ensure!(core.db().status(peer) == Some(Status::Friend));
     ensure!(core.db().contacts.len() == 1);
-    println!("route {}", core.route(peer));
+    println!("{role} route {}\n{}", core.route(peer), core.timeline(peer));
     if mode == "tcp" {
         ensure!(core.route(peer).contains("TCP"));
+        ensure!(!core.voice_path(peer));
+        ensure!(core.sound.dial(&core, peer, false).unwrap_err().to_string() == sound::TEXT_ONLY);
+        ensure!(core.sound.info().is_none());
+        core.retry();
+        println!("OK TCP chat, no voice, network retry");
     }
     if matches!(
         mode.as_str(),
@@ -248,6 +259,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             "offline queue drained",
         )
         .await?;
+        println!("a FINAL\n{}", core.timeline(peer));
         write(&dir, "done", "")?;
     } else {
         until(
@@ -317,6 +329,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             "reverse read receipt",
         )
         .await?;
+        println!("b FINAL\n{}", core.timeline(peer));
         sleep(Duration::from_millis(450)).await;
         ep.close().await;
         return Ok(());
@@ -359,6 +372,7 @@ async fn restart(dir: PathBuf, mode: String) -> Result<()> {
     )
     .await?;
     until(|| dir.join("done").exists(), "finished").await?;
+    println!("b RESTART\n{}", c.timeline(&peer));
     ep.close().await;
     Ok(())
 }
@@ -366,7 +380,7 @@ async fn restart(dir: PathBuf, mode: String) -> Result<()> {
 async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let dir = PathBuf::from(args.next().context(
-        "pair <new test directory> direct|lan|relay|public|tcp|both|invite|strict|bad-relay",
+        "pair <new test directory> direct|lan|relay|auto|public|tcp|both|invite|strict|bad-relay",
     )?);
     let mode = args.next().unwrap_or("direct".into());
     if let Some(role) = args.next() {

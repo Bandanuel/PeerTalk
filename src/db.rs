@@ -1,7 +1,7 @@
 #[path = "room.rs"]
 mod room;
 use crate::vault::*;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use iroh::EndpointId;
 pub use room::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -219,6 +219,8 @@ pub struct Db {
     _lock: fs::File,
     volatile: bool,
 }
+#[path = "profiles.rs"]
+pub mod profiles;
 impl Db {
     pub fn load(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir.join("files"))?;
@@ -249,7 +251,11 @@ impl Db {
                 } else if id.strip_prefix("g-").is_some_and(valid_uid) {
                     rooms.insert(id, serde_json::from_slice(&data)?);
                 } else {
-                    parse(&id)?;
+                    // Keep legacy self records and their messages on disk, never route them.
+                    let public = parse(&id)?;
+                    if public == keys.secret.public() || display(public) != id {
+                        continue;
+                    }
                     let mut contact: Contact = serde_json::from_slice(&data)?;
                     if contact.sync.op.is_empty() {
                         contact.sync.advance();
@@ -347,7 +353,7 @@ impl Db {
         Ok(())
     }
     pub fn set(&mut self, id: &str, c: Contact) -> Result<()> {
-        ensure!(parse(id)? != self.id(), "Это ваш собственный ID");
+        self.remote(id)?;
         ensure!(
             self.contacts.contains_key(id) || self.contacts.len() < 300,
             "Достигнут лимит контактов"
@@ -358,7 +364,16 @@ impl Db {
         }
         Ok(())
     }
+    pub fn remote(&self, id: &str) -> Result<()> {
+        let pk = parse(id)?;
+        ensure!(pk != self.id(), "Это ваш ID");
+        ensure!(display(pk) == id, "Нужен полный ID контакта");
+        Ok(())
+    }
     pub fn status(&self, id: &str) -> Option<Status> {
+        if id == display(self.id()) {
+            return None;
+        }
         self.contacts.get(id).map(|c| c.status)
     }
     pub fn change(&mut self, id: &str, status: Status) -> Result<()> {
@@ -376,10 +391,36 @@ impl Db {
         c.status = status;
         self.set(id, c)
     }
+    pub fn copy_id(&self, contact: Option<&str>) -> Result<String> {
+        let Some(id) = contact else {
+            return Ok(display(self.id()));
+        };
+        self.remote(id)?;
+        ensure!(self.contacts.contains_key(id), "Контакт недоступен");
+        Ok(id.to_owned())
+    }
+    pub fn preview_target(&self, s: &str) -> Result<String> {
+        let (key, route) = decode_target(s)?;
+        let id = display(key);
+        self.remote(&id)?;
+        match self.status(&id) {
+            Some(Status::Blocked) => bail!("Сначала разблокируйте контакт"),
+            Some(Status::Incoming) => Ok(format!("Подтвердить запрос · {}", brief(&id))),
+            Some(status) if status.consent() && route.is_some() => {
+                Ok(format!("Обновить маршрут · {}", brief(&id)))
+            }
+            Some(Status::Pending) => bail!("Запрос в очереди"),
+            Some(status) if status.consent() || status == Status::Rejected => {
+                bail!("Контакт уже добавлен")
+            }
+            _ if route.is_some() => Ok(format!("Подписанное приглашение · {}", brief(&id))),
+            _ => Ok(id),
+        }
+    }
     pub fn add(&mut self, s: &str) -> Result<String> {
         let (key, route) = decode_target(s)?;
         let id = display(key);
-        ensure!(key != self.id(), "Это ваш собственный ID");
+        ensure!(key != self.id(), "Это ваш ID");
         let mut contact = self.contacts.get(&id).cloned().unwrap_or_else(|| Contact {
             name: id[..17].into(),
             status: Status::Pending,
@@ -403,7 +444,7 @@ impl Db {
                 }
                 _ => ensure!(
                     route.is_some(),
-                    "Контакт уже в списке. Откройте его или вставьте свежее приглашение."
+                    "Контакт уже добавлен. Откройте его или вставьте свежее приглашение."
                 ),
             }
         } else {

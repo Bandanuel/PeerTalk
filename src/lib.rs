@@ -5,3 +5,4 @@
 include!("core_modules.rs");
 #[path = "platform/android.rs"]
 mod android;
+mod mobile;

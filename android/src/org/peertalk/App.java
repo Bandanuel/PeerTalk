@@ -29,6 +29,11 @@ public final class App extends Application {
         catch(JSONException e){throw new IllegalArgumentException(e);}
         return o;
     }
+    static String value(JSONObject o,String key){
+        return o==null||o.isNull(key)?"":CallRequest.clean(o.optString(key));
+    }
+    static String failure(JSONObject o){return value(o,"error");}
+    static final java.util.ArrayDeque<String> pendingMessages=new java.util.ArrayDeque<>();
     static JSONObject run(String cmd,Object... pairs){
         try{
             JSONObject j=obj(pairs); j.put("cmd",cmd);
@@ -44,7 +49,7 @@ public final class App extends Application {
             try{
                 trust(this);
                 JSONObject r=new JSONObject(boot(this,getNoBackupFilesDir().getAbsolutePath()));
-                if(r.has("error")){error=r.optString("error");return;}
+                if(!failure(r).isEmpty()){error=failure(r);return;}
                 ready=true;
                 ConnectivityManager cm=getSystemService(ConnectivityManager.class);
                 cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback(){

@@ -107,6 +107,7 @@ export component Main inherits Window {
     in-out property <string> confirm-label;
     in-out property <string> preview-id;
     in-out property <string> diagnostic;
+    in-out property <[Buddy]> profiles;
     in-out property <string> busy;
     in-out property <bool> pinned:true;
     in-out property <int> keep-top;
@@ -144,7 +145,7 @@ export component Main inherits Window {
         x:min(269px,root.width - 201px);y:40px;width:195px;
         Rectangle {border-color:#b7c8a5;border-width:1px;background:white;
             VerticalLayout {padding:5px;
-                Button{flat:true;title:"Добавить по ID";clicked=>{menu-people.close();root.act("add");}}
+                Button{flat:true;title:"Добавить друга";clicked=>{menu-people.close();root.act("add");}}
                 Button{flat:true;title:"Создать группу";clicked=>{menu-people.close();root.act("new-room");}}
                 Button{flat:true;title:"Общий звонок";clicked=>{menu-people.close();root.act("conference");}}
                 Button{flat:true;title:"Скопировать мой ID";clicked=>{menu-people.close();root.act("copy");}}
@@ -209,7 +210,7 @@ export component Main inherits Window {
                                 if root.short-window:Button{locked:root.panel!="";title:"+ ID";green:true;clicked=>{root.act("add");}}
                                 if root.short-window:Button{locked:root.panel!="";title:"Мой ID";clicked=>{root.act("id");}}
                             }
-                            if !root.short-window:Button {locked:root.panel!="";title:"Добавить по ID";icon:@image-url("add.svg");green:true;clicked=>{root.act("add");}}
+                            if !root.short-window:Button {locked:root.panel!="";title:"Добавить друга";icon:@image-url("add.svg");green:true;clicked=>{root.act("add");}}
                         }
                     }
                     Rule{}
@@ -272,8 +273,8 @@ export component Main inherits Window {
                         Label{text:"Добавьте собеседника по ID или отправьте ему\nсвой идентификатор.";horizontal-alignment:center;color:#677460;font-size:15px;height:49px;}
                         Rectangle{height:19px;}
                         HorizontalLayout {cross-axis-alignment:center;alignment:center;spacing:10px;height:40px;
-                            Button{locked:root.panel!="";height:39px;berry:true;icon:@image-url("add.svg");title:"Добавить контакт";clicked=>{root.act("add");}}
-                            Button{locked:root.panel!="";height:39px;title:"Скопировать ID";icon:@image-url("copy.svg");clicked=>{root.act("copy");}}
+                            Button{locked:root.panel!="";height:39px;berry:true;icon:@image-url("add.svg");title:"Добавить друга";clicked=>{root.act("add");}}
+                            Button{locked:root.panel!="";height:39px;title:"Скопировать мой ID";icon:@image-url("copy.svg");clicked=>{root.act("copy");}}
                         }
                         Rectangle{height:23px;}
                         HorizontalLayout {cross-axis-alignment:center;height:22px;spacing:6px;alignment:center;
@@ -298,6 +299,10 @@ export component Main inherits Window {
                         }
                     }
                     Rule{}
+                    if root.ready && !root.room && root.peer.online && !root.can-call:Label{
+                        text:"Переписка доступна, звонок недоступен";wrap:word-wrap;color:#92334e;
+                        font-size:14px;horizontal-alignment:center;
+                    }
                     if root.searching && root.ready:Rectangle{height:root.short-window?38px:51px;background:#f4f8ed;
                         Field{locked:root.panel!="";initial-focus:true;width:parent.width - 32px;search:true;hint:"Найти в переписке";value<=>root.needle;edited=>{root.find();}}
                     }
@@ -416,7 +421,7 @@ export component Main inherits Window {
                     TouchArea{mouse-cursor:pointer;clicked=>{root.act("diagnostic");}}}
                 Rectangle{horizontal-stretch:1;}
                 if root.ready && !root.tiny:Glyph{source:@image-url("lock.svg");width:14px;height:14px;}
-                if root.ready && !root.tiny:Label{text:root.peer.online?(root.can-call?"Сквозное шифрование":"TCP/TLS · без звонков"):"Сообщения останутся в очереди";font-size:12px;color:#566e43;}
+                if root.ready && !root.tiny:Label{text:root.peer.online?(root.can-call?"Сквозное шифрование":"Только переписка"):"Сообщения останутся в очереди";font-size:12px;color:#566e43;}
                 Rectangle{width:11px;}
                 Button{locked:root.panel!="";title:"Сеть";flat:true;size:12px;height:25px;clicked=>{root.act("diagnostic");}}
             }
@@ -457,7 +462,7 @@ export component Main inherits Window {
                 if root.problem!="":Label{wrap:word-wrap;color:#b13452;font-weight:600;text:root.problem;}
                 if root.busy!="":Label{wrap:word-wrap;color:#526e37;text:root.busy;}
                 if root.panel=="restore-backup":VerticalLayout{spacing:10px;
-                    Label{text:"Открыть восстановленный профиль при следующем запуске? PeerTalk закроется. Текущий профиль и его история останутся на компьютере.";wrap:word-wrap;}
+                    Label{text:"Это перенос того же ID. Закройте PeerTalk на прежнем устройстве. Открыть профиль при следующем запуске? PeerTalk закроется. Текущий профиль и его история останутся на компьютере.";wrap:word-wrap;}
                     Button{title:"Восстановить и выйти";green:true;clicked=>{root.act("restore-backup");}}
                     Button{title:"Отмена";clicked=>{root.close-panel();}}
                 }
@@ -593,6 +598,13 @@ export component Main inherits Window {
                     Rectangle{height:6px;}
                     Button{title:"Сохранить";green:true;clicked=>{root.act("apply");}}
                 }
+                if root.panel=="profiles":VerticalLayout{spacing:10px;
+                    Label{text:"Сейчас · "+root.mini-id;font-weight:600;}
+                    Label{text:"Новый профиль получит отдельный ID и пустой список чатов. Прежние данные останутся на устройстве.";wrap:word-wrap;}
+                    Button{title:"Создать отдельный профиль";green:true;clicked=>{root.act("new-profile");}}
+                    Label{text:"Выберите сохранённый профиль для следующего запуска. PeerTalk закроется.";wrap:word-wrap;}
+                    for p in root.profiles:Button{title:p.who;clicked=>{root.act("switch/"+p.id);}}
+                }
                 if root.panel=="profile":VerticalLayout{spacing:12px;
                     ComboBox{model:["В сети","Не беспокоить","Не в сети · отключить связь"];current-index<=>root.presence;}
                     VerticalLayout {spacing:7px;
@@ -606,7 +618,7 @@ export component Main inherits Window {
                     Button{title:"Экспорт и импорт профиля";clicked=>{root.act("backup");}}
                 }
                 if root.panel=="backup":VerticalLayout{spacing:12px;
-                    Label{text:"В копию входят ключ, имя и аватар. Для восстановления будет создан отдельный профиль. Старый профиль сохранится на компьютере.";wrap:word-wrap;}
+                    Label{text:"В копию входят ключ, имя и аватар. Импорт восстановит тот же ID. Используйте его на одном устройстве. Старый профиль сохранится на компьютере.";wrap:word-wrap;}
                     Field{initial-focus:true;value<=>root.pass;secret:true;hint:"Пароль · не менее 12 символов";}
                     Label{text:"Сохраните пароль отдельно. Восстановить его через PeerTalk невозможно.";wrap:word-wrap;color:#738366;}
                     VerticalLayout {spacing:7px;
@@ -617,7 +629,8 @@ export component Main inherits Window {
                 if root.panel=="id" || root.panel=="key":VerticalLayout{spacing:10px;
                     Label{text:root.panel=="id"?"Ваш идентификатор":root.peer.who;font-weight:600;wrap:word-wrap;}
                     Label{text:root.panel=="id"?root.my-id:root.peer.id;wrap:word-wrap;font-family:"Consolas";color:#57703c;}
-                    Button{title:"Скопировать ID";icon:@image-url("copy.svg");green:true;clicked=>{root.act(root.panel=="id"?"copy":"copy-peer");}}
+                    Button{title:root.panel=="id"?"Скопировать мой ID":"Скопировать ID контакта";icon:@image-url("copy.svg");green:true;clicked=>{root.act(root.panel=="id"?"copy":"copy-peer");}}
+                    if root.panel=="id":Button{title:"Профили";clicked=>{root.act("profiles");}}
                     if root.panel=="id":Button{title:"Скопировать приглашение";clicked=>{root.act("invite");}}
                     if root.panel=="id":Label{wrap:word-wrap;font-size:13px;color:#697a57;text:"Приглашение содержит IP-адреса и порты. Действует 1 час. Передавайте его только собеседнику.";}
                     if root.panel=="key":Label{wrap:word-wrap;text:"Имя в профиле · "+root.remote-name;}
@@ -636,7 +649,7 @@ export component Main inherits Window {
                 if root.panel=="about":VerticalLayout{spacing:11px;
                     Button{title:"Проверить файл обновления";clicked=>{root.act("verify-package");}}
                     Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:75px;height:75px;}
-                    Label{wrap:word-wrap;text:"PeerTalk 0.4.0  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
+                    Label{wrap:word-wrap;text:"PeerTalk 0.4.1  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
                     Label{text:"Переписка и звонки идут через зашифрованное соединение между устройствами. Для доставки оба приложения должны быть открыты.";wrap:word-wrap;}
                     Label{text:"При прямой связи собеседнику виден ваш IP. Службы поиска и ретрансляторы видят сетевые метаданные. Локальный поиск публикует ID в вашей сети.";wrap:word-wrap;color:#68765c;}
                     Button{title:"Настройки сети";clicked=>{root.act("settings");}}
