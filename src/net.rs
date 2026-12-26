@@ -126,6 +126,7 @@ impl Core {
     }
     pub fn refresh_routes(&self) {
         self.trace("", "ROUTES_RESET");
+        self.routing.invalidate();
         self.routing.reset();
         self.generation.send_replace(());
         self.dial.notify_one();
@@ -265,13 +266,14 @@ impl Core {
 }
 pub fn builder(db: &Db) -> Result<iroh::endpoint::Builder> {
     let p = &db.profile;
-    let mut b = if p.lan_only {
-        Endpoint::builder(presets::Minimal)
-    } else {
-        Endpoint::builder(presets::N0)
-    };
+    // The same providers as the N0 preset are installed individually after
+    // bind, so a custom resolver does not silently erase the configured set.
+    let mut b = Endpoint::builder(presets::Minimal);
+    if !p.lan_only && !p.direct_only {
+        b = b.relay_mode(iroh::endpoint::default_relay_mode())
+    }
     if !p.lan_only {
-        if !p.relay.is_empty() {
+        if !p.direct_only && !p.relay.is_empty() {
             ensure!(
                 p.relay.starts_with("https://"),
                 crate::i18n::t("relay_requires_https")
@@ -286,14 +288,6 @@ pub fn builder(db: &Db) -> Result<iroh::endpoint::Builder> {
                 p.discovery.starts_with("https://"),
                 crate::i18n::t("discovery_requires_https")
             );
-            let u = p
-                .discovery
-                .parse()
-                .context(crate::i18n::t("invalid_pkarr_address"))?;
-            b = b
-                .clear_address_lookup()
-                .address_lookup(PkarrPublisher::builder(u))
-                .address_lookup(PkarrResolver::builder(p.discovery.parse()?));
         }
     }
     if p.direct_only || p.lan_only {
@@ -305,6 +299,13 @@ pub fn builder(db: &Db) -> Result<iroh::endpoint::Builder> {
         ALPN.to_vec(),
         LEGACY.to_vec(),
     ]))
+}
+fn relay_retry_delay(rechecks: u8, automatic: bool) -> Duration {
+    Duration::from_secs(if automatic {
+        (9u64 << rechecks.min(3)).min(60)
+    } else {
+        30
+    })
 }
 pub fn relay_status(
     connected: bool,
@@ -366,7 +367,7 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
         }
     }
     .map_err(|_| anyhow!(crate::i18n::t("cannot_open_network_port")))?;
-    routes::watch(&core, &ep, force_relay).await;
+    routes::watch(&core, &ep, force_relay).await?;
     if local {
         core.state(crate::i18n::t("local_network"))
     } else if core.mode.direct_only {
@@ -381,12 +382,33 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
             let mut since = Instant::now();
             let mut connected = false;
             let mut probe = Instant::now();
+            let mut rechecks = 0u8;
+            // Keep the very same relay configuration, including the custom-only
+            // policy. A native network-change notification may be a no-op on an
+            // unchanged interface. In Iroh 1.7 a map refresh schedules net_report.
+            let recheck_config = if c.mode.relay.is_empty() {
+                iroh::endpoint::default_relay_mode()
+                    .relay_map()
+                    .relays::<Vec<_>>()
+                    .into_iter()
+                    .next()
+            } else {
+                None
+            };
             let mut last_reset = None::<Instant>;
             loop {
                 let now = states.iter().any(|s| s.is_connected());
+                c.routing.set_home(
+                    states
+                        .iter()
+                        .filter(|s| s.is_connected())
+                        .map(|s| s.url().clone())
+                        .collect(),
+                );
                 if connected && !now {
                     since = Instant::now();
                     probe = since;
+                    rechecks = 0;
                 }
                 if now
                     && !connected
@@ -434,10 +456,21 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
                 states = tokio::select! {
                     change=watch.updated()=>match change {Ok(v)=>v,Err(_)=>break},
                     _=sleep(Duration::from_secs(15).saturating_sub(since.elapsed())),if !now && since.elapsed()<Duration::from_secs(15)=>watch.get(),
-                    _=sleep(Duration::from_secs(30).saturating_sub(probe.elapsed())),if !now && !states.iter().any(|s|s.auth_denied_reason().is_some()||s.is_protocol_incompatible())=>{
+                    _=sleep(relay_retry_delay(rechecks,recheck_config.is_some()).saturating_sub(probe.elapsed())),if !now && !states.iter().any(|s|s.auth_denied_reason().is_some()||s.is_protocol_incompatible())=>{
                         probe=Instant::now();
-                        c.log("RELAY_RECHECK");
-                        e.network_change().await;
+                        rechecks=rechecks.saturating_add(1);
+                        if let Some(config)=&recheck_config
+                            && e.net_report().get().is_some_and(|r|r.preferred_relay.is_none())
+                            && !watch.get().iter().any(|s|s.is_connected())
+                        {
+                            c.trace("","RELAY_REPROBE_NO_PREFERENCE");
+                            // Replacement with the identical config leaves the
+                            // available routes and active connections in place.
+                            e.insert_relay(config.url.clone(), config.clone()).await;
+                        } else {
+                            c.trace("","RELAY_RECHECK");
+                            e.network_change().await;
+                        }
                         watch.get()
                     },
                     _=e.closed()=>break
@@ -555,8 +588,15 @@ async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<Nego
     };
     let ok = match timeout(Duration::from_secs(15), exchange).await {
         Ok(Ok(ok)) => ok,
-        _ => {
-            c.trace(&id, "QUIC_CONTACT_HANDSHAKE_FAILED");
+        failure => {
+            c.trace(
+                &id,
+                if failure.is_err() {
+                    "QUIC_CONTACT_TIMEOUT"
+                } else {
+                    "QUIC_CONTACT_HANDSHAKE_FAILED"
+                },
+            );
             conn.close(0u32.into(), b"handshake");
             anyhow::bail!(crate::i18n::t("no_acknowledgement"))
         }
@@ -627,11 +667,12 @@ async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
         if is_direct(&conn) {
             "QUIC_DIRECT_READY"
         } else {
-            "QUIC_READY"
+            "QUIC_RELAY_OR_PENDING"
         },
     );
     c.changed();
     tokio::select! {
+     _=routes::observe_paths(&c,&id,&conn)=>(),
      _=outbox(&c,&id,&conn,notify)=>(),
      _=inbox(&c,&id,&conn)=>(),
      _=crate::video::incoming(&c,&id,&conn)=>(),

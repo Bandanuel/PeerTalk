@@ -10,6 +10,7 @@ export global Language {
     out property <string> msg-accept: ru ? "Принять" : "Accept";
     out property <string> msg-add_a_friend: ru ? "Добавить друга" : "Add a friend";
     out property <string> msg-add_someone_by_id_or_send: ru ? "Добавьте собеседника по ID или отправьте ему\nсвой идентификатор." : "Add someone by ID or send them\nyour own ID.";
+    out property <string> msg-allow_default_lookup: ru ? "Также использовать публичные DNS и Pkarr" : "Also use public DNS and Pkarr";
     out property <string> msg-also_active_outside_peertalk: ru ? "Действуют и вне PeerTalk" : "Also active outside PeerTalk";
     out property <string> msg-answer_with_video: ru ? "Ответить с камерой" : "Answer with video";
     out property <string> msg-app: ru ? "Приложение" : "App";
@@ -58,6 +59,7 @@ export global Language {
     out property <string> msg-create_separate_profile: ru ? "Создать отдельный профиль" : "Create separate profile";
     out property <string> msg-current: ru ? "Сейчас · " : "Current · ";
     out property <string> msg-custom_pkarr_discovery_https_pkarr: ru ? "Свой Pkarr discovery · https://…/pkarr" : "Custom Pkarr discovery · https://…/pkarr";
+    out property <string> msg-custom_privacy: ru ? "Эта опция передаёт запросы поиска и данные relay стандартным службам. DHT настраивается отдельно." : "This option shares lookup queries and relay hints with the default services. DHT is controlled separately.";
     out property <string> msg-custom_relay_https: ru ? "Свой relay · https://…" : "Custom relay · https://…";
     out property <string> msg-deafen: ru ? "Тишина" : "Deafen";
     out property <string> msg-decline: ru ? "Отклонить" : "Decline";
@@ -165,13 +167,14 @@ export global Language {
     out property <string> msg-profile: ru ? "Профиль" : "Profile";
     out property <string> msg-profile_name: ru ? "Имя в профиле · " : "Profile name · ";
     out property <string> msg-profiles: ru ? "Профили" : "Profiles";
+    out property <string> msg-publish_ip_dht: ru ? "Публиковать мой внешний IP в DHT" : "Publish my public IP in the DHT";
     out property <string> msg-push_to_talk: ru ? "Говорить при удержании клавиши" : "Push to talk";
     out property <string> msg-quit: ru ? "Выход" : "Quit";
     out property <string> msg-recipient: ru ? "Получатель · " : "Recipient · ";
     out property <string> msg-reconnect: ru ? "Повторить подключение" : "Reconnect";
     out property <string> msg-record_voice: ru ? "Записать голос" : "Record voice";
     out property <string> msg-recording_voice: ru ? "●   Идёт запись голоса" : "●   Recording voice";
-    out property <string> msg-relay_off_public_addresses_may_be: ru ? "Relay выключен. Публичные адреса могут публиковаться для поиска. При строгом NAT прямой путь может быть недоступен." : "Relay off. Public addresses may be published for discovery. Strict NAT may prevent direct connections.";
+    out property <string> msg-relay_off_public_addresses_may_be: ru ? "Relay выключен. Публикация в DHT раскрывает внешний IP вместе с ID. Копии могут остаться в сети. Можно передать сетевое приглашение лично." : "Relay is off. Publishing a public IP in the DHT exposes it together with your ID and may leave cached copies. A network invitation can be shared privately.";
     out property <string> msg-remove_contact: ru ? "Удалить контакт" : "Remove contact";
     out property <string> msg-reply: ru ? "Ответить" : "Reply";
     out property <string> msg-request_confirm: ru ? "Принято · сверяем контакт…" : "Accepted · syncing contact…";

@@ -1597,6 +1597,8 @@ impl Ui {
                 u.set_autorun(win::startup());
                 u.set_direct(p.direct_only);
                 u.set_dht(p.dht);
+                u.set_public_lookup(p.public_lookup);
+                u.set_publish_direct(p.publish_direct);
                 u.set_local(p.lan_only);
                 u.set_lan(p.lan);
                 u.set_relay(p.relay.into());
@@ -1615,6 +1617,8 @@ impl Ui {
                 p.lan = u.get_lan();
                 p.relay = u.get_relay().trim().into();
                 p.discovery = u.get_discovery().trim().into();
+                p.public_lookup = !p.discovery.is_empty() && u.get_public_lookup();
+                p.publish_direct = p.dht && p.direct_only && !p.lan_only && u.get_publish_direct();
                 ensure!(
                     !p.lan_only || p.lan,
                     crate::i18n::t("enable_local_network_discovery")
@@ -1634,6 +1638,8 @@ impl Ui {
                     let old = &db.profile;
                     old.direct_only != p.direct_only
                         || old.dht != p.dht
+                        || old.public_lookup != p.public_lookup
+                        || old.publish_direct != p.publish_direct
                         || old.history != p.history
                         || old.lan != p.lan
                         || old.lan_only != p.lan_only

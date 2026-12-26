@@ -80,7 +80,7 @@ pub(super) async fn listen(c: &Shared, e: &Endpoint) -> Result<Vec<(bool, u16)>>
                     };
                     if let Ok(Ok((s, id))) = timeout(Duration::from_secs(8), init).await {
                         let live = s.get_ref().1.alpn_protocol() == Some(TCP_LIVE);
-                        let _ = run(c, e, id, s, false, Some(slot), live).await;
+                        let _ = run(c, e, id, s, None, Some(slot), live).await;
                     }
                 });
             }
@@ -93,13 +93,36 @@ pub(super) async fn connect(
     pk: iroh::EndpointId,
     addr: SocketAddr,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
-    let raw = TcpStream::connect(addr).await?;
+    let id = display(pk);
+    let raw = timeout(Duration::from_secs(6), TcpStream::connect(addr))
+        .await
+        .inspect_err(|_| c.trace(&id, "TCP_TIMEOUT"))?
+        .inspect_err(|error| {
+            c.trace(
+                &id,
+                match error.kind() {
+                    std::io::ErrorKind::ConnectionRefused => "TCP_REFUSED",
+                    std::io::ErrorKind::TimedOut => "TCP_TIMEOUT",
+                    std::io::ErrorKind::NetworkUnreachable
+                    | std::io::ErrorKind::HostUnreachable => "TCP_UNREACHABLE",
+                    _ => "TCP_CONNECT_FAILED",
+                },
+            );
+        })?;
+    c.trace(&id, "TCP_CONNECTED");
     let mut cfg = libp2p_tls::make_client_config(&keys(c)?, Some(peer(pk)?))?;
     cfg.key_log = Arc::new(rustls::NoKeyLog);
     cfg.alpn_protocols = vec![TCP_LIVE.to_vec(), TCP_ALPN.to_vec()];
-    let mut s = TlsConnector::from(Arc::new(cfg))
-        .connect(addr.ip().into(), raw)
-        .await?;
+    let mut s = timeout(
+        Duration::from_secs(7),
+        TlsConnector::from(Arc::new(cfg)).connect(addr.ip().into(), raw),
+    )
+    .await
+    .inspect_err(|_| c.trace(&id, "TLS_TIMEOUT"))?
+    .inspect_err(|_| c.trace(&id, "TLS_HANDSHAKE_FAILED"))?;
+    if !matches!(s.get_ref().1.alpn_protocol(), Some(TCP_ALPN | TCP_LIVE)) {
+        c.trace(&id, "TLS_PROTOCOL_MISMATCH")
+    }
     ensure!(
         matches!(s.get_ref().1.alpn_protocol(), Some(TCP_ALPN | TCP_LIVE)),
         crate::i18n::t("tcp_version")
@@ -108,19 +131,17 @@ pub(super) async fn connect(
     s.write_all(me.as_bytes()).await?;
     Ok(s)
 }
-pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-    c: Shared,
-    e: Endpoint,
-    id: String,
+pub(super) async fn handshake<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    c: &Core,
+    id: &str,
     stream: S,
     outbound: bool,
-    slot: Option<tokio::sync::OwnedSemaphorePermit>,
     live: bool,
-) -> Result<()> {
+) -> Result<(S, sync::Stage)> {
     let (mut r, mut w) = tokio::io::split(stream);
-    c.db().remote(&id)?;
+    c.db().remote(id)?;
     c.trace(
-        &id,
+        id,
         if live {
             "TCP_TLS_PROTOCOL_3"
         } else {
@@ -129,13 +150,37 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     );
     let result = timeout(
         Duration::from_secs(14),
-        sync::first(&c, &id, outbound, &mut w, &mut r),
+        sync::first(c, id, outbound, &mut w, &mut r),
     )
     .await;
     if !matches!(result, Ok(Ok(_))) {
-        c.trace(&id, "TCP_CONTACT_HANDSHAKE_FAILED");
+        c.trace(
+            id,
+            if result.is_err() {
+                "TCP_CONTACT_TIMEOUT"
+            } else {
+                "TCP_CONTACT_HANDSHAKE_FAILED"
+            },
+        );
     }
     let stage = result??;
+    Ok((r.unsplit(w), stage))
+}
+pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    c: Shared,
+    e: Endpoint,
+    id: String,
+    stream: S,
+    first: Option<sync::Stage>,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    live: bool,
+) -> Result<()> {
+    let outbound = first.is_some();
+    let (stream, stage) = match first {
+        Some(stage) => (stream, stage),
+        None => handshake(&c, &id, stream, false, live).await?,
+    };
+    let (mut r, mut w) = tokio::io::split(stream);
     drop(slot);
     c.dial.notify_one();
     c.routing.success(&id);
@@ -230,5 +275,81 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
         c.dial.notify_one();
         c.changed();
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn authenticated_tcp_without_contact_reply_keeps_quic() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("pt-reverse-fallback-{}", uid()));
+    let new = |name: &str| -> Result<Shared> {
+        let mut db = Db::load(&dir.join(name))?;
+        db.profile.lan_only = true;
+        db.profile.lan = false;
+        Ok(Core::new(db, |_| {}))
+    };
+    let a = new("a")?;
+    let b = new("b")?;
+    let aid = display(a.db().id());
+    let bid = display(b.db().id());
+    let remote_builder = builder(&b.db())?;
+    let remote = remote_builder.bind().await?;
+    let udp = remote
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .context("udp")?
+        .port();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let target = listener.local_addr()?;
+    let mut cfg = libp2p_tls::make_server_config(&keys(&b)?)?;
+    cfg.alpn_protocols = vec![TCP_LIVE.to_vec()];
+    let accept = TlsAcceptor::from(Arc::new(cfg));
+    let server = remote.clone();
+    let peer = b.clone();
+    let task = tokio::spawn(async move {
+        // Accept the QUIC connection only after TLS authentication has
+        // succeeded and the first PeerTalk request has reached the socket.
+        let (stream, _) = listener.accept().await?;
+        let mut s = accept.accept(stream).await?;
+        let mut buf = [0u8; 36];
+        s.read_exact(&mut buf).await?;
+        drop(s);
+        let conn = server
+            .accept()
+            .await
+            .context("no incoming connection")?
+            .await?;
+        let stage = negotiate(&peer, &conn, false).await?;
+        after_negotiation(peer, conn, false, stage).await
+    });
+    let hints = Routes {
+        udp: vec![SocketAddr::from(([127, 0, 0, 1], udp))],
+        tcp: vec![target],
+        until: chrono::Utc::now().timestamp() + 90,
+    };
+    {
+        let mut db = a.db();
+        db.add(&bid)?;
+        // A synthetic internal route. External invitations reject loopback.
+        db.contacts.get_mut(&bid).unwrap().sync.route = Some(hints);
+    }
+    let local = start(a.clone()).await?;
+    timeout(Duration::from_secs(9), async {
+        while a.db().status(&bid) != Some(Status::Delivered) {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    assert!(b.db().status(&aid) == Some(Status::Incoming));
+    let log = a.timeline(&bid);
+    assert!(
+        log.contains("TCP_CONTACT_FALLBACK_QUIC")
+            && log.contains("QUIC_AUTH_OK")
+            && log.contains("CONTACT_RECEIPT")
+    );
+    assert_eq!(log.matches("ATTEMPT_").count(), 1);
+    task.abort();
+    tokio::join!(local.close(), remote.close());
     Ok(())
 }

@@ -37,6 +37,9 @@ pub struct Profile {
     pub lan_only: bool,
     pub direct_only: bool,
     pub dht: bool,
+    // Explicit opt-ins. Old private discovery profiles stay private.
+    pub public_lookup: bool,
+    pub publish_direct: bool,
     pub tcp_port: u16,
     pub relay: String,
     pub discovery: String,
@@ -57,6 +60,8 @@ impl Default for Profile {
             lan_only: false,
             direct_only: false,
             dht: true,
+            public_lookup: false,
+            publish_direct: false,
             tcp_port: 0,
             relay: String::new(),
             discovery: String::new(),

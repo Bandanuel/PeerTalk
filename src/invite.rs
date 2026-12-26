@@ -81,7 +81,7 @@ pub fn relay_code(url: &iroh::RelayUrl) -> u8 {
 // Address families are explicit; no DNS names or unbounded lengths.
 pub fn route_link(key: &SecretKey, r: &Routes, via: u8) -> Result<String> {
     ensure!(
-        via != 0 || !r.udp.is_empty() || !r.tcp.is_empty(),
+        (via == 0 || relay(via).is_some()) && (via != 0 || !r.udp.is_empty() || !r.tcp.is_empty()),
         crate::i18n::t("no_routes_yet_try_again_in")
     );
     let mut raw = CONTEXT.to_vec();

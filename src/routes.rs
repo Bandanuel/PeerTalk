@@ -1,5 +1,7 @@
 use super::*;
 use futures_util::StreamExt;
+#[path = "discovery.rs"]
+mod discovery;
 use iroh::{
     TransportAddr,
     address_lookup::{AddrFilter, AddressLookup},
@@ -16,14 +18,16 @@ struct Attempt {
     error: &'static str,
     lookup: &'static str,
     check: &'static str,
+    checked: Option<(Instant, EndpointAddr)>,
+    attempt: u32,
 }
 #[derive(Default)]
 pub struct Routing {
     attempts: Mutex<HashMap<String, Attempt>>,
     addresses: Mutex<Option<Routes>>,
     local: Mutex<HashMap<iroh::EndpointId, EndpointAddr>>,
-    own_relay: std::sync::atomic::AtomicU8,
-    dht: Mutex<Option<DhtAddressLookup>>,
+    services: Mutex<Vec<discovery::Service>>,
+    home: Mutex<Vec<iroh::RelayUrl>>,
     bootstrap: Mutex<&'static str>,
     bootstrap_dns: Mutex<Option<usize>>,
     probe: Mutex<&'static str>,
@@ -37,9 +41,25 @@ fn backoff(failures: u8, jitter: u8) -> Duration {
     )
 }
 impl Routing {
+    pub(super) fn set_home(&self, home: Vec<iroh::RelayUrl>) {
+        *self.home.lock().unwrap() = home;
+    }
+    pub(super) fn invalidate(&self) {
+        for a in self.attempts.lock().unwrap().values_mut() {
+            a.checked = None
+        }
+    }
+    fn has_dht(&self) -> bool {
+        self.services
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.source == discovery::Source::Dht)
+    }
     pub fn pause(&self) {
         self.local.lock().unwrap().clear();
-        self.dht.lock().unwrap().take();
+        self.services.lock().unwrap().clear();
+        self.set_home(vec![]);
         self.addresses.lock().unwrap().take();
         *self.ready.lock().unwrap() = false;
         self.checks.lock().unwrap().clear();
@@ -120,6 +140,35 @@ impl Routing {
             .unwrap_or_else(Instant::now)
     }
 }
+pub(super) async fn observe_paths(c: &Core, id: &str, conn: &Connection) {
+    let mut changes = conn.paths_stream();
+    let mut prior = is_direct(conn);
+    while changes.next().await.is_some() {
+        let Some(direct) = conn
+            .paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .map(|p| p.is_ip())
+        else {
+            continue;
+        };
+        if direct != prior {
+            c.trace(
+                id,
+                if direct {
+                    "PATH_DIRECT_ESTABLISHED"
+                } else {
+                    "PATH_LEFT_DIRECT"
+                },
+            );
+            c.remember(id, conn);
+            c.changed();
+            prior = direct;
+        }
+    }
+    // The connection, not its diagnostics stream, controls session lifetime.
+    std::future::pending::<()>().await
+}
 pub(super) fn is_direct(c: &Connection) -> bool {
     c.paths().iter().any(|p| p.is_selected() && p.is_ip())
 }
@@ -153,23 +202,32 @@ fn private(a: &SocketAddr) -> bool {
 impl Core {
     /// Store fixed event names only. No transport errors, route strings, ports or payloads.
     pub(super) fn trace(&self, id: &str, event: &'static str) {
+        self.trace_code(id, event);
+    }
+    fn trace_code(&self, id: &str, event: &str) {
+        if !event
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return;
+        }
         let mut events = self.routing.events.lock().unwrap();
         if events.len() >= 128 {
             events.pop_front();
         }
         events.push_back((
-            brief(id),
+            id.to_owned(),
             format!("{} {event}", chrono::Utc::now().format("%FT%T%.3fZ")),
         ));
     }
     pub fn timeline(&self, id: &str) -> String {
-        let peer = brief(id);
+        let peer = id;
         let events = self.routing.events.lock().unwrap();
         let mut lines = events
             .iter()
             .rev()
-            .filter(|(key, _)| peer.is_empty() || key.is_empty() || key == &peer)
-            .take(30)
+            .filter(|(key, _)| peer.is_empty() || key.is_empty() || key == peer)
+            .take(64)
             .map(|(_, line)| line.clone())
             .collect::<Vec<_>>();
         lines.reverse();
@@ -300,10 +358,18 @@ impl Core {
             .clone()
             .context(crate::i18n::t("network_still_starting"))?;
         hints.until = chrono::Utc::now().timestamp() + 3600;
-        let via = self
-            .routing
-            .own_relay
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let via = if self.mode.direct_only || self.mode.lan_only || !self.mode.relay.is_empty() {
+            0
+        } else {
+            self.routing
+                .home
+                .lock()
+                .unwrap()
+                .iter()
+                .map(invite::relay_code)
+                .find(|i| *i != 0)
+                .unwrap_or_default()
+        };
         invite::route_link(&self.db().keys.secret, &hints, via)
     }
     #[allow(dead_code)] // older CLI interop
@@ -336,10 +402,74 @@ impl Core {
             );
             checks.insert(id.into(), false);
         }
-        self.routing
-            .modify(id, |a| a.check = crate::i18n::t("checking_routes"));
+        self.routing.modify(id, |a| {
+            a.lookup = "";
+            a.checked = None;
+            a.check = crate::i18n::t("checking_routes")
+        });
         self.dial.notify_one();
         Ok(())
+    }
+    fn diagnostic_steps(&self, id: &str, status: Status, timeline: &str) -> String {
+        use crate::i18n::t;
+        let publication = if self.mode.lan_only {
+            t("disabled")
+        } else if self
+            .routing
+            .services
+            .lock()
+            .unwrap()
+            .iter()
+            .any(discovery::Service::has_submission)
+        {
+            t("route_submitted")
+        } else {
+            t("route_no_submission")
+        };
+        let latest = timeline
+            .lines()
+            .rev()
+            .filter_map(|l| l.split_once(' ').map(|v| v.1))
+            .take_while(|code| !code.starts_with("ATTEMPT_"))
+            .collect::<Vec<_>>();
+        let transport = self.route(id);
+        let lookup = if latest.contains(&"RESOLVE_NO_ADDRESS") {
+            t("lookup_unconfirmed")
+        } else if latest.iter().any(|code| {
+            matches!(
+                *code,
+                "RESOLVE_WITH_HINTS" | "QUIC_START" | "TCP_CANDIDATE" | "CHECK_ROUTE_FOUND"
+            )
+        }) {
+            t("route_candidate")
+        } else {
+            t("unconfirmed")
+        };
+        let relay = if self.mode.direct_only || self.mode.lan_only {
+            t("disabled")
+        } else if self.routing.home.lock().unwrap().is_empty() {
+            t("unconfirmed")
+        } else if latest
+            .iter()
+            .any(|code| !code.starts_with("SELF_") && code.ends_with("_RELAY_MATCH"))
+        {
+            t("route_home_match")
+        } else {
+            t("route_local_relay")
+        };
+        let confirmation = match status {
+            Status::Friend => t("request_accepted"),
+            Status::Pending => t("route_unacknowledged"),
+            _ => self.request_status(id, status),
+        };
+        tf!(
+            "diagnostic_steps",
+            publication,
+            lookup,
+            relay,
+            transport,
+            confirmation
+        )
     }
     pub fn diagnostics(&self, id: &str) -> String {
         let db = self.db();
@@ -355,7 +485,7 @@ impl Core {
         let state = self.network.lock().unwrap().clone();
         let dht = if self.mode.lan_only || !self.mode.dht {
             crate::i18n::t("disabled")
-        } else if self.routing.dht.lock().unwrap().is_some() {
+        } else if self.routing.has_dht() {
             crate::i18n::t("discovery_enabled")
         } else {
             crate::i18n::t("not_running")
@@ -387,7 +517,9 @@ impl Core {
         if let Some(n) = *self.routing.bootstrap_dns.lock().unwrap() {
             s.push_str(&tf!("ndht_bootstrap_dns_n_of_4", n));
         }
+        let timeline = self.timeline(id);
         if let Some(x) = db.contacts.get(id) {
+            s.push_str(&self.diagnostic_steps(id, x.status, &timeline));
             let seen = chrono::DateTime::from_timestamp(x.sync.last_seen, 0)
                 .filter(|d| d.timestamp() > 0)
                 .map(|v| v.format("%FT%TZ").to_string())
@@ -426,7 +558,7 @@ impl Core {
         s.push_str(&tf!(
             "nutc_events_n",
             chrono::Utc::now().format("%FT%TZ"),
-            self.timeline(id)
+            timeline
         ));
         s
     }
@@ -455,7 +587,11 @@ impl Core {
             id,
             if is_direct(conn) {
                 "QUIC_DIRECT_SELECTED"
-            } else if via.is_some() {
+            } else if conn
+                .paths()
+                .iter()
+                .any(|p| p.is_selected() && matches!(p.remote_addr(), TransportAddr::Relay(_)))
+            {
                 "QUIC_RELAY_SELECTED"
             } else {
                 "QUIC_PATH_PENDING"
@@ -586,7 +722,8 @@ async fn watch_local(c: &Shared, e: &Endpoint) -> Result<()> {
     });
     Ok(())
 }
-pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
+pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) -> Result<()> {
+    discovery::install(c, e)?;
     *c.routing.ready.lock().unwrap() = true;
     *c.routing.bootstrap.lock().unwrap() = crate::i18n::t("no_data");
     *c.routing.probe.lock().unwrap() = crate::i18n::t("no_data");
@@ -596,37 +733,35 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
     let ports = if forced {
         vec![]
     } else {
-        tcp::listen(c, e).await.unwrap_or_default()
+        let ports = tcp::listen(c, e).await.unwrap_or_default();
+        c.trace(
+            "",
+            if ports.is_empty() {
+                "TCP_LISTENER_UNAVAILABLE"
+            } else {
+                "TCP_LISTENER_READY"
+            },
+        );
+        ports
     };
     if c.mode.dht && !c.mode.lan_only {
         let core = c.clone();
         let ep = e.clone();
         tokio::spawn(async move {
-            let mut b = DhtAddressLookup::builder().secret_key(ep.secret_key().clone());
-            // Default DHT hints include relay addresses only. Direct mode opts into IP publication.
-            if core.mode.direct_only {
-                b = b.addr_filter(AddrFilter::new(|addrs| {
-                    std::borrow::Cow::Owned(
-                        addrs
-                            .iter()
-                            .filter(|a| matches!(a,TransportAddr::Ip(ip) if publishable(ip)))
-                            .cloned()
-                            .collect(),
-                    )
-                }));
-            }
+            let b = DhtAddressLookup::builder()
+                .secret_key(ep.secret_key().clone())
+                .addr_filter(discovery::dht_filter(&core.mode));
             if let Ok(Ok(service)) = tokio::task::spawn_blocking(move || b.build()).await {
                 if ep.is_closed() {
                     return;
                 }
-                if let Ok(list) = ep.address_lookup() {
-                    list.add(service.clone());
+                if discovery::attach_dht(&core, &ep, service).is_ok() {
                     core.trace("", "DHT_PUBLISHER_ATTACHED");
-                    *core.routing.dht.lock().unwrap() = Some(service);
                     core.routing.reset();
                     core.dial.notify_one();
                 }
             } else {
+                core.trace("", "DHT_INIT_FAILED");
                 core.log("DHT_UNAVAILABLE");
             }
         });
@@ -638,6 +773,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
         let mut report = e.net_report();
         let mut previous = SystemTime::now();
         let mut prev = addr.get();
+        let mut last_probe = None;
         loop {
             let now = addr.get();
             let mut udp: Vec<_> = now
@@ -647,6 +783,41 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                 .take(8)
                 .collect();
             if let Some(r) = report.get() {
+                let observation = (
+                    r.udp_v4,
+                    r.udp_v6,
+                    r.mapping_varies_by_dest_ipv4,
+                    r.mapping_varies_by_dest_ipv6,
+                    r.preferred_relay.is_some(),
+                );
+                if last_probe != Some(observation) {
+                    last_probe = Some(observation);
+                    c.trace(
+                        "",
+                        match (r.udp_v4, r.udp_v6) {
+                            (true, true) => "NODE_UDP_V4_V6",
+                            (true, false) => "NODE_UDP_V4",
+                            (false, true) => "NODE_UDP_V6",
+                            _ => "NODE_UDP_UNCONFIRMED",
+                        },
+                    );
+                    if !c.mode.direct_only && !c.mode.lan_only {
+                        c.trace(
+                            "",
+                            if r.preferred_relay.is_some() {
+                                "RELAY_PROBE_SELECTED"
+                            } else {
+                                "RELAY_PROBE_NO_PREFERENCE"
+                            },
+                        );
+                    }
+                    if r.mapping_varies_by_dest_ipv4 == Some(true) {
+                        c.trace("", "NODE_NAT_V4_VARIES")
+                    }
+                    if r.mapping_varies_by_dest_ipv6 == Some(true) {
+                        c.trace("", "NODE_NAT_V6_VARIES")
+                    }
+                }
                 *c.routing.probe.lock().unwrap() = match (r.udp_v4, r.udp_v6) {
                     (true, true) => crate::i18n::t("udp_v4_and_v6"),
                     (false, true) => "UDP v6",
@@ -675,17 +846,6 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                         .map(|(_, p)| SocketAddr::new(a.ip(), *p))
                 })
                 .collect();
-            let via = if c.mode.direct_only || c.mode.lan_only || !c.mode.relay.is_empty() {
-                0
-            } else {
-                now.relay_urls()
-                    .map(invite::relay_code)
-                    .find(|i| *i != 0)
-                    .unwrap_or_default()
-            };
-            c.routing
-                .own_relay
-                .store(via, std::sync::atomic::Ordering::Relaxed);
             if prev != now || c.routing.addresses.lock().unwrap().is_none() {
                 c.trace(
                     "",
@@ -694,7 +854,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                     } else if udp.is_empty() {
                         "PUBLISH_NO_ADDRESS"
                     } else {
-                        "PUBLISH_IP_CANDIDATE"
+                        "LOCAL_IP_CANDIDATE"
                     },
                 );
             }
@@ -705,50 +865,37 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
             if resumed {
                 e.network_change().await;
             }
-            if resumed || prev.ip_addrs().ne(now.ip_addrs()) {
+            // Learning an additional NAT mapping during startup is routine.
+            // Don't cancel the connection this new address can help finish.
+            if resumed
+                || prev
+                    .ip_addrs()
+                    .any(|old| !now.ip_addrs().any(|new| new == old))
+            {
+                c.trace("", "NETWORK_PATH_REMOVED");
                 c.routing.local.lock().unwrap().clear();
                 c.refresh_routes();
+            } else if prev.ip_addrs().ne(now.ip_addrs()) {
+                c.trace("", "NETWORK_PATH_ADDED");
+                c.routing.reset();
+                c.dial.notify_one();
             }
             prev = now;
             previous = SystemTime::now();
             tokio::select! {v=addr.updated()=>if v.is_err(){break},v=report.updated()=>if v.is_err(){break},_=e.closed()=>break,_=sleep(Duration::from_secs(15))=>()}
         }
     });
+    Ok(())
 }
 
 async fn inspect(c: Shared, e: Endpoint, id: String) {
     let Ok(pk) = parse(&id) else { return };
-    if let Ok(service) = e.address_lookup() {
-        let mut list = Box::pin(service.resolve(pk));
-        c.trace(&id, "LOOKUP_START");
-        let found = timeout(Duration::from_secs(6), async {
-            while let Some(answer) = list.next().await {
-                if matches!(answer, Ok(Ok(_))) {
-                    return true;
-                }
-            }
-            false
-        })
-        .await
-        .unwrap_or(false);
-        c.trace(
-            &id,
-            if found {
-                "LOOKUP_RESULT"
-            } else {
-                "LOOKUP_NO_RESULT"
-            },
-        );
-        c.routing.modify(&id, |a| {
-            a.lookup = if found {
-                crate::i18n::t("id_lookup_address_found")
-            } else {
-                crate::i18n::t("id_lookup_no_reply_in_6")
-            }
-        });
-    }
-    let dht = c.routing.dht.lock().unwrap().clone();
-    if let Some(dht) = dht {
+    let mut generation = c.generation.subscribe();
+    c.trace(&id, "CHECK_BEGIN");
+    let bootstrap = async {
+        if !c.routing.has_dht() {
+            return;
+        }
         // Names from the pinned n0-mainline DEFAULT_BOOTSTRAP_NODES. Count
         // DNS responses separately from a verified DHT lookup or peer reply.
         let nodes = [
@@ -763,54 +910,79 @@ async fn inspect(c: Shared, e: Endpoint, id: String) {
                 .is_ok_and(|v| v.is_ok_and(|mut ips| ips.next().is_some()))
         }))
         .await;
-        *c.routing.bootstrap_dns.lock().unwrap() = Some(dns.into_iter().filter(|v| *v).count());
-        if let Some(mut stream) = dht.resolve(pk) {
-            let answer = timeout(Duration::from_secs(5), stream.next()).await;
-            *c.routing.bootstrap.lock().unwrap() = if matches!(answer, Ok(Some(Ok(_)))) {
-                crate::i18n::t("signed_dht_record_received")
-            } else {
-                crate::i18n::t("unconfirmed")
-            };
-        }
-    }
-    if let Some(l) = c.online(&id) {
-        let ping = async {
-            let (mut s, mut r) = l.conn.open_bi().await?;
-            transmit(&c, &id, None, &mut s, &mut r).await
-        };
-        let ok = matches!(timeout(Duration::from_secs(6), ping).await, Ok(Ok(())));
+        let count = dns.into_iter().filter(|v| *v).count();
         c.trace(
             &id,
-            if ok {
-                "QUIC_PING_OK"
-            } else {
-                "QUIC_PING_FAILED"
+            match count {
+                0 => "BOOTSTRAP_DNS_NONE",
+                4 => "BOOTSTRAP_DNS_OK",
+                _ => "BOOTSTRAP_DNS_PARTIAL",
             },
         );
+        *c.routing.bootstrap_dns.lock().unwrap() = Some(count);
+    };
+    let lookup = async {
+        tokio::join!(bootstrap, discovery::probe(&c, &e, &id, pk));
+    };
+    let link_check = async {
+        if let Some(l) = c.online(&id) {
+            let ping = async {
+                let (mut s, mut r) = l.conn.open_bi().await?;
+                transmit(&c, &id, None, &mut s, &mut r).await
+            };
+            let ok = matches!(timeout(Duration::from_secs(6), ping).await, Ok(Ok(())));
+            c.trace(
+                &id,
+                if ok {
+                    "QUIC_PING_OK"
+                } else {
+                    "QUIC_PING_FAILED"
+                },
+            );
+            c.routing.modify(&id, |a| {
+                a.check = if ok {
+                    crate::i18n::t("probe_reply_received")
+                } else {
+                    crate::i18n::t("no_probe_reply")
+                }
+            });
+            if !ok
+                && c.online(&id)
+                    .is_some_and(|v| v.conn.stable_id() == l.conn.stable_id())
+            {
+                c.drop_peer(&id);
+                c.wake(&id);
+            }
+        } else if c.connected(&id) {
+            c.routing.modify(&id, |a| {
+                a.check = crate::i18n::t("waiting_for_tls_response")
+            });
+            c.wake(&id);
+        } else {
+            c.routing.expedite(&id);
+            c.routing
+                .modify(&id, |a| a.check = crate::i18n::t("checking_connection_2"));
+            c.dial.notify_one();
+        }
+    };
+    tokio::select! {
+        _=async{tokio::join!(lookup,link_check);}=>c.trace(&id,"CHECK_COMPLETE"),
+        _=generation.changed()=>{
+            c.routing.modify(&id,|a|{
+                a.checked=None;
+                a.lookup="";
+                a.check=crate::i18n::t("check_network_changed");
+            });
+            c.trace(&id,"CHECK_NETWORK_CHANGED");
+        },
+        _=e.closed()=>c.trace(&id,"CHECK_STOPPED"),
+    }
+    if !c.connected(&id) {
         c.routing.modify(&id, |a| {
-            a.check = if ok {
-                crate::i18n::t("probe_reply_received")
-            } else {
-                crate::i18n::t("no_probe_reply")
+            if a.check == crate::i18n::t("checking_connection_2") {
+                a.check = crate::i18n::t("no_response_from_peer");
             }
         });
-        if !ok
-            && c.online(&id)
-                .is_some_and(|v| v.conn.stable_id() == l.conn.stable_id())
-        {
-            c.drop_peer(&id);
-            c.wake(&id);
-        }
-    } else if c.connected(&id) {
-        c.routing.modify(&id, |a| {
-            a.check = crate::i18n::t("waiting_for_tls_response")
-        });
-        c.wake(&id);
-    } else {
-        c.routing.expedite(&id);
-        c.routing
-            .modify(&id, |a| a.check = crate::i18n::t("checking_connection_2"));
-        c.dial.notify_one();
     }
     c.routing.checks.lock().unwrap().remove(&id);
     c.changed();
@@ -838,7 +1010,7 @@ fn candidates(
 }
 enum Selected<S> {
     Quic(Connection, Negotiated),
-    Tcp(S),
+    Tcp(S, sync::Stage),
 }
 pub(super) async fn scheduler(c: Shared, e: Endpoint) {
     let permits = Arc::new(Semaphore::new(6));
@@ -905,9 +1077,16 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 .unwrap()
                 .insert(id.clone(), attempt_id.clone());
             let upgrade = c.tcp.lock().unwrap().contains_key(&id);
+            let mut checked = None;
             let mut failures = 0;
             c.routing.modify(&id, |a| {
+                a.attempt = a.attempt.saturating_add(1);
+                c.trace_code(&id, &format!("ATTEMPT_{}", a.attempt));
                 failures = a.fails;
+                checked = a
+                    .checked
+                    .take()
+                    .filter(|(at, _)| at.elapsed() < Duration::from_secs(30));
                 a.phase = if upgrade {
                     ""
                 } else {
@@ -931,6 +1110,12 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 .get(&id)
                 .cloned()
                 .unwrap_or_else(|| EndpointAddr::new(pk));
+            if let Some((_, addr)) = checked
+                && addr.id == pk
+            {
+                target.addrs.extend(addr.addrs);
+                c.trace(&id, "CHECK_ROUTE_USED");
+            }
             if let Some(local) = c.routing.local.lock().unwrap().get(&pk) {
                 for ip in local.ip_addrs() {
                     target = target.with_ip_addr(*ip)
@@ -1022,7 +1207,21 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                             .modify(&id, |a| a.phase = crate::i18n::t("request_connect"));
                         c.changed()
                     }
-                    let link = pending.await?;
+                    let link = pending.await.inspect_err(|err| {
+                        use iroh::endpoint::ConnectingError;
+                        c.trace(
+                            &id,
+                            match err {
+                                ConnectingError::HandshakeFailure { .. } => "QUIC_AUTH_FAILED",
+                                ConnectingError::LocallyRejected { .. } => "QUIC_REJECTED",
+                                ConnectingError::ConnectionError {
+                                    source: iroh::endpoint::ConnectionError::TimedOut,
+                                    ..
+                                } => "QUIC_TIMEOUT",
+                                _ => "QUIC_TRANSPORT_FAILED",
+                            },
+                        );
+                    })?;
                     ensure!(link.remote_id() == pk, crate::i18n::t("key_mismatch"));
                     Ok::<_, anyhow::Error>(link)
                 };
@@ -1053,14 +1252,24 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     c.trace(&id, "TCP_TLS_FAILED");
                     Err(anyhow!(crate::i18n::t("tcp_unavailable")))
                 };
-                // Keep TCP available when QUIC authenticates but PeerTalk
-                // negotiation fails. A pending contact is a valid response.
+                // Race only transport authentication. Never send two simultaneous
+                // proposals. A hold/decline is conclusive, a broken exchange isn't.
+                let negotiate_tcp =
+                    async |s: tokio_rustls::client::TlsStream<tokio::net::TcpStream>| {
+                        let live = s.get_ref().1.alpn_protocol() == Some(tcp::TCP_LIVE);
+                        tcp::handshake(&c, &id, s, true, live)
+                            .await
+                            .map(|(s, stage)| Selected::Tcp(s, stage))
+                    };
                 let attempt = async {
                     tokio::pin!(quic, tcp);
                     let first = tokio::select! {
                         result=&mut quic=>Some(result),
                         result=&mut tcp=>match result{
-                            Ok(s)=>return Ok(Selected::Tcp(s)),
+                            Ok(s)=> match negotiate_tcp(s).await{
+                                Ok(chosen)=>return Ok(chosen),
+                                Err(_)=>{c.trace(&id,"TCP_CONTACT_FALLBACK_QUIC");None}
+                            },
                             Err(_)=>None,
                         }
                     };
@@ -1074,13 +1283,11 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                             Ok(stage) => return Ok(Selected::Quic(link, stage)),
                             Err(e) => e,
                         },
-                        Err(err) => {
-                            c.trace(&id, "QUIC_CONNECT_FAILED");
-                            err
-                        }
+                        Err(err) => err,
                     };
                     if can_fallback {
-                        tcp.await.map(Selected::Tcp)
+                        c.trace(&id, "QUIC_FALLBACK_TCP");
+                        negotiate_tcp(tcp.await?).await
                     } else {
                         Err(failure)
                     }
@@ -1098,7 +1305,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     _=e.closed()=>None,
                 };
                 let mut slot = Some(slot);
-                if !matches!(result, Some(Ok(Ok(Selected::Tcp(_))))) {
+                if !matches!(result, Some(Ok(Ok(Selected::Tcp(..))))) {
                     slot.take();
                     c.dial.notify_one();
                 }
@@ -1109,11 +1316,19 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                             .await
                             .is_ok()
                     }
-                    Some(Ok(Ok(Selected::Tcp(s)))) => {
+                    Some(Ok(Ok(Selected::Tcp(s, stage)))) => {
                         let live = s.get_ref().1.alpn_protocol() == Some(tcp::TCP_LIVE);
-                        tcp::run(c.clone(), e.clone(), id.clone(), s, true, slot.take(), live)
-                            .await
-                            .is_ok()
+                        tcp::run(
+                            c.clone(),
+                            e.clone(),
+                            id.clone(),
+                            s,
+                            Some(stage),
+                            slot.take(),
+                            live,
+                        )
+                        .await
+                        .is_ok()
                     }
                     Some(Err(_)) => {
                         c.trace(&id, "DIAL_TIMEOUT");

@@ -394,7 +394,11 @@ async fn friend_cycles() -> Result<()> {
             }
         })
         .await?;
+        let utc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let t = Instant::now();
+        let mut receipt_ms = None;
+        let mut accepted_ms = None;
+        let mut chat_ms = None;
         ensure!(a.request(&route, "")? == ib);
         let receipt = wait_event(&signal, || {
             a.db().status(&ib) == Some(Status::Delivered)
@@ -403,8 +407,10 @@ async fn friend_cycles() -> Result<()> {
         .await;
         if receipt.is_ok() {
             times[0].push(t.elapsed().as_micros());
-            let t = Instant::now();
+            receipt_ms = Some(t.elapsed().as_millis());
+            let accepting = Instant::now();
             b.update(&ia, Status::Friend)?;
+            accepted_ms = Some(t.elapsed().as_millis());
             if wait_event(&signal, || {
                 a.connected(&ib)
                     && b.connected(&ia)
@@ -414,15 +420,29 @@ async fn friend_cycles() -> Result<()> {
             .await
             .is_ok()
             {
-                times[1].push(t.elapsed().as_micros());
+                times[1].push(accepting.elapsed().as_micros());
+                chat_ms = Some(t.elapsed().as_millis());
                 if a.timeline(&ib).contains("CONTACT_CHANNEL_REUSED") {
                     reused += 1
                 }
                 ensure!(a.db().contacts.len() == 1 && b.db().contacts.len() == 1);
             }
         }
-        if times[1].len() <= i && i < 3 {
-            println!("A {}\nB {}", a.timeline(&ib), b.timeline(&ia));
+        if chat_ms.is_none() || std::env::var_os("PT_FIRST_CONTACT_JSON").is_some() {
+            let transport = if a.online(&ib).is_some() {
+                "quic-direct"
+            } else if a.connected(&ib) {
+                "tcp-tls"
+            } else {
+                "none"
+            };
+            let row = serde_json::json!({
+                "phase":"cycles","mode":"known","index":i+1,"scope":"windows-single-host","utc":utc,
+                "limit_ms":16000,"request_ms":0,"receipt_ms":receipt_ms,"accepted_ms":accepted_ms,"chat_ms":chat_ms,
+                "transport":transport,"both_online_ms":null,"common_home_ms":null,"a_relay_ms":null,"b_relay_ms":null,
+                "a":a.timeline(&ib).lines().collect::<Vec<_>>(),"b":b.timeline(&ia).lines().collect::<Vec<_>>()
+            });
+            println!("FIRST_CONTACT {row}");
         }
         if i % 10 == 9 {
             println!(

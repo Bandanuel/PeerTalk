@@ -607,7 +607,21 @@ fn friend_invites_preserve_identity() -> Result<()> {
     );
     assert!(invite::decode(&code).is_err());
     let link = invite::link(pk);
-    assert_eq!(invite::decode(&link)?.0, pk);
+    let (plain, route, via) = invite::decode(&link)?;
+    assert!(plain == pk && route.is_none() && via == 0);
+    let relay_only = Routes {
+        udp: vec![],
+        tcp: vec![],
+        until: chrono::Utc::now().timestamp() + 300,
+    };
+    assert!(invite::route_link(&key, &relay_only, 0).is_err());
+    assert!(invite::route_link(&key, &relay_only, 5).is_err());
+    for code in 1..=4 {
+        let (id, _, via) = invite::decode(&invite::route_link(&key, &relay_only, code)?)?;
+        assert!(
+            id == pk && via == code && invite::relay_code(&invite::relay(code).unwrap()) == code
+        );
+    }
     assert_eq!(invite::decode(&display(pk))?.0, pk);
     let (side, qr) = invite::qr(pk)?;
     assert_eq!(qr.len(), side * side);

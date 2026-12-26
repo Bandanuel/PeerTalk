@@ -1,0 +1,4 @@
+scope,mode,utc_a,utc_b,discovery,relay,transport_a,transport_b,receipt_ms,confirmed,bidirectional,restart_queue
+windows-two-processes-one-host,tcp,2026-12-26T21:42:35.568Z,2026-12-26T21:42:35.573Z,signed,disabled,TCP/TLS,TCP/TLS,108,yes,yes,yes
+windows-two-processes-one-host,stale,2026-12-26T21:42:45.406Z,2026-12-26T21:42:45.407Z,signed,disabled,TCP/TLS,TCP/TLS,404,yes,yes,yes
+windows-two-processes-one-host,invite,2026-12-26T21:43:09.622Z,2026-12-26T21:43:09.711Z,signed,disabled,QUIC,QUIC,99,yes,yes,yes

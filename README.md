@@ -39,12 +39,12 @@ Check origin and [signatures](SECURITY.md) before opening any package. Exit the 
 
 ## Architecture and limits
 
-Rust and Slint on desktop, Java and Rust on Android. Iroh negotiates authenticated QUIC connections using protocol 4 with fallback to 3 or 2. TCP/TLS supports 3 and 2. Local mDNS, public discovery, DHT and relays can help find peers. A reachable authenticated TCP/TLS route can keep messages moving. Direct-only disables relays and still allows public discovery. Local-only limits discovery and routing. Strict NAT and unavailable services can prevent a connection.
+Rust and Slint on desktop, Java and Rust on Android. Iroh negotiates authenticated QUIC connections using protocol 4 with fallback to 3 or 2. TCP/TLS supports 3 and 2. Local mDNS, public discovery, DHT and relays can help find peers. A reachable authenticated TCP/TLS route can keep messages moving. Direct-only disables relays. Publishing a public IP to the DHT in that mode requires a separate opt-in. Custom Pkarr profiles can opt in to the default DNS and Pkarr services alongside the custom service. DHT is independent. Local-only limits discovery and routing. Strict NAT and unavailable services can prevent a connection.
 
 Local storage uses SQLite with encrypted payloads and separate protected keys. Peer addresses, timing, identifiers and other metadata have different exposure from message contents. Read the [threat model](THREAT_MODEL.md) before sharing sensitive information. No cloud mailbox or multi-device synchronization.
 
 ## Build and test
 
-Use Rust 1.100.1, the native toolchain and Python 3.11+. Install [platform prerequisites](BUILD-0.5.md), then run `python -X utf8 qa/localize.py --check` and `cargo build --locked --release --bin peertalk` on desktop. Run `cargo test --locked --release --bin peertalk` with a disposable test session. See [device checks](REAL_DEVICE_TESTS.md), [changes](CHANGELOG.md) and [internal review](SECURITY_AUDIT.md).
+Use Rust 1.100.1, the native toolchain and Python 3.11+. Install [platform prerequisites](BUILD-0.5.md), then run `python -X utf8 qa/localize.py --check` and `cargo build --locked --release --bin peertalk` on desktop. Run `cargo test --locked --release --bin peertalk` with a disposable test session. See the [routing audit and first-contact measurements](ROUTING_AUDIT.md), [device checks](REAL_DEVICE_TESTS.md), [changes](CHANGELOG.md) and [internal review](SECURITY_AUDIT.md).
 
 GPL-3.0-only. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

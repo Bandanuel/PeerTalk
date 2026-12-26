@@ -151,7 +151,7 @@ discover_devices_on_this_network	Discover devices on this network	Обнаруж
 local_network_only	Local network only	Только локальная сеть
 direct_connections_only	Direct connections only	Только прямое соединение
 distributed_search_dht	Distributed search (DHT)	Распределённый поиск DHT
-relay_off_public_addresses_may_be	Relay off. Public addresses may be published for discovery. Strict NAT may prevent direct connections.	Relay выключен. Публичные адреса могут публиковаться для поиска. При строгом NAT прямой путь может быть недоступен.
+relay_off_public_addresses_may_be	Relay is off. Publishing a public IP in the DHT exposes it together with your ID and may leave cached copies. A network invitation can be shared privately.	Relay выключен. Публикация в DHT раскрывает внешний IP вместе с ID. Копии могут остаться в сети. Можно передать сетевое приглашение лично.
 custom_relay_https	Custom relay · https://…	Свой relay · https://…
 custom_pkarr_discovery_https_pkarr	Custom Pkarr discovery · https://…/pkarr	Свой Pkarr discovery · https://…/pkarr
 messages_stay_queued_until_delivered_restart	Messages stay queued until delivered. Restart to apply network and history changes.	Очередь хранится до доставки. Сеть и история изменятся после перезапуска.
@@ -636,7 +636,7 @@ mdns_disabled	mDNS disabled	mDNS выключен
 disabled	disabled	выключен
 discovery_enabled	discovery enabled	поиск включён
 not_running	not running	не запущен
-peertalk_protocol_3_2_nlocal_addresses	PeerTalk {} · {} · protocol 3 / 2\nLocal addresses and UDP routes — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nNetwork probes — {}\n{}\nQueued · {messages} messages, {pending} contact operations	PeerTalk {} · {} · протокол 3 / 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}
+peertalk_protocol_3_2_nlocal_addresses	PeerTalk {} · {} · QUIC 4 / 3 / 2 · TCP/TLS 3 / 2\nLocal addresses and UDP routes — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nNetwork probes — {}\n{}\nQueued · {messages} messages, {pending} contact operations	PeerTalk {} · {} · QUIC 4 / 3 / 2 · TCP/TLS 3 / 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}
 listening	listening	приём включён
 no_address	no address	нет адреса
 ndht_bootstrap_dns_n_of_4	\nDHT bootstrap DNS · {n} of 4	\nDNS начальных узлов DHT · {n} из 4
@@ -783,3 +783,15 @@ request_failure	Connection failed · will retry	Ошибка связи · по�
 request_inactive	Offline · request saved	Нет сети · заявка сохранена
 request_no_route	No address · retrying. Ask for a network invitation.	Адрес не найден · повторим. Попросите сетевое приглашение.
 request_nearby_new	Nearby list changed. Check the full ID and try again.	Список устройств изменился. Сверьте полный ID и повторите попытку.
+publish_ip_dht	Publish my public IP in the DHT	Публиковать мой внешний IP в DHT
+allow_default_lookup	Also use public DNS and Pkarr	Также использовать публичные DNS и Pkarr
+custom_privacy	This option shares lookup queries and relay hints with the default services. DHT is controlled separately.	Эта опция передаёт запросы поиска и данные relay стандартным службам. DHT настраивается отдельно.
+lookup_unconfirmed	No usable address returned	Подходящий адрес не получен
+diagnostic_steps	\n1. Publication · {}\n2. Peer route · {}\n3. Relay · {}\n4. Active transport · {}\n5. Request · {}	\n1. Публикация · {}\n2. Маршрут к собеседнику · {}\n3. Relay · {}\n4. Активный транспорт · {}\n5. Заявка · {}
+route_submitted	Route submitted, visibility checked separately	Маршрут передан для публикации. Видимость проверяется отдельно
+route_no_submission	No route submitted	Маршрут не передан для публикации
+route_candidate	Candidate available, reachability requires a reply	Есть адрес. Доступность проверяется по ответу
+route_home_match	Peer record lists our active relay	В записи собеседника есть наш активный relay
+route_local_relay	Local connection confirmed	Подтверждено подключение этого устройства
+route_unacknowledged	No receipt yet	Квитанция ещё не получена
+check_network_changed	Network changed during check. Repeat the check.	Сеть изменилась во время проверки. Повторите проверку.

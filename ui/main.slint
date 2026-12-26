@@ -39,6 +39,8 @@ export component Main inherits Window {
     in-out property <string> fingerprint;
     in-out property <string> relay;
     in-out property <string> discovery;
+    in-out property <bool> public-lookup;
+    in-out property <bool> publish-direct;
     in-out property <image> temporary;
     in-out property <bool> keep;
     in-out property <bool> tray;
@@ -598,8 +600,11 @@ export component Main inherits Window {
                     if !root.local:Check{caption:Language.msg-direct_connections_only;value<=>root.direct;}
                     if !root.local:Check{caption:Language.msg-distributed_search_dht;value<=>root.dht;}
                     if root.direct && !root.local:Label{wrap:word-wrap;font-size:13px;color:#6a774d;text:Language.msg-relay_off_public_addresses_may_be;}
+                    if root.direct && root.dht && !root.local:Check{caption:Language.msg-publish_ip_dht;value<=>root.publish-direct;}
                     if !root.local && !root.direct:Field{hint:Language.msg-custom_relay_https;value<=>root.relay;}
                     if !root.local:Field{hint:Language.msg-custom_pkarr_discovery_https_pkarr;value<=>root.discovery;}
+                    if !root.local && root.discovery!="":Check{caption:Language.msg-allow_default_lookup;value<=>root.public-lookup;}
+                    if !root.local && root.discovery!="":Label{wrap:word-wrap;font-size:13px;color:#6a774d;text:Language.msg-custom_privacy;}
                     Label{text:Language.msg-messages_stay_queued_until_delivered_restart;wrap:word-wrap;font-size:13px;color:#647558;}
                     Rectangle{height:6px;}
                     HorizontalLayout{spacing:6px;

@@ -57,6 +57,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "check_already_running" => ("Check already running.", "Проверка уже идёт."),
         "check_message_length" => ("Check message length", "Проверьте длину сообщения"),
         "check_name" => ("Check name", "Проверьте имя"),
+        "check_network_changed" => ("Network changed during check. Repeat the check.", "Сеть изменилась во время проверки. Повторите проверку."),
         "check_participants" => ("Check participants", "Проверьте список участников"),
         "check_the_call_recipient" => ("Check the call recipient", "Проверьте адресата звонка"),
         "check_the_file_name_and_version" => ("Check the file name and version.", "Проверьте имя и версию файла."),
@@ -158,7 +159,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "group_waiting_for_connection" => ("Group · waiting for connection", "Группа · ожидание связи"),
         "id_copied_to_clipboard" => ("ID copied to clipboard", "ID скопирован в буфер обмена"),
         "id_lookup_address_found" => ("ID lookup · address found", "Поиск по ID · адрес найден"),
-        "id_lookup_no_reply_in_6" => ("ID lookup · no reply in 6 s", "Поиск по ID · нет ответа за 6 с"),
         "id_must_start_with_pt_in" => ("ID must start with PT- in Latin letters.", "ID должен начинаться с PT- латинскими буквами."),
         "id_unavailable" => ("ID unavailable", "ID недоступен"),
         "image_over_32_mb_reduce_the" => ("Image over 32 MB. Reduce the size and paste again.", "Изображение больше 32 МБ. Уменьшите его и повторите вставку."),
@@ -221,6 +221,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "local_name_must_be_40_characters" => ("Local name must be 40 characters or fewer.", "Локальное имя должно содержать до 40 символов."),
         "local_network" => ("Local network", "Локальная сеть"),
         "looking_for_relay" => ("Looking for relay…", "Поиск ретранслятора…"),
+        "lookup_unconfirmed" => ("No usable address returned", "Подходящий адрес не получен"),
         "maximum_32_mib" => ("Maximum 32 MiB", "Максимум 32 МиБ"),
         "maximum_attachment_size_is_32_mb" => ("Maximum attachment size is 32 MB", "Максимальный размер вложения — 32 МБ"),
         "mdns_disabled" => ("mDNS disabled", "mDNS выключен"),
@@ -476,6 +477,7 @@ macro_rules! tf {
     ("another_app_uses_key", $key:expr $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Сочетание {key} занято другой программой." $(, $arg)* , key = $key) } else { format!("Another app uses {key}." $(, $arg)* , key = $key) } };
     ("contact" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Собеседник · {}" $(, $arg)* ) } else { format!("Contact · {}" $(, $arg)* ) } };
     ("cyrillic_at_position_pos_copy_an", $pos:expr $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Кириллица в позиции {pos}. Скопируйте ID с латинскими буквами." $(, $arg)* , pos = $pos) } else { format!("Cyrillic at position {pos}. Copy an ID with Latin letters." $(, $arg)* , pos = $pos) } };
+    ("diagnostic_steps" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("\n1. Публикация · {}\n2. Маршрут к собеседнику · {}\n3. Relay · {}\n4. Активный транспорт · {}\n5. Заявка · {}" $(, $arg)* ) } else { format!("\n1. Publication · {}\n2. Peer route · {}\n3. Relay · {}\n4. Active transport · {}\n5. Request · {}" $(, $arg)* ) } };
     ("file" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Файл · {}" $(, $arg)* ) } else { format!("File · {}" $(, $arg)* ) } };
     ("full_id_required_expected_56_characters" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Нужен полный ID. После PT- нужно 56 символов без дефисов. Сейчас {}. Скопируйте ID целиком." $(, $arg)* ) } else { format!("Full ID required. Expected 56 characters after PT- excluding dashes. Got {}. Copy the whole ID." $(, $arg)* ) } };
     ("group" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Группа · {}" $(, $arg)* ) } else { format!("Group · {}" $(, $arg)* ) } };
@@ -488,7 +490,7 @@ macro_rules! tf {
     ("npeer_status_nlast_connection_seen_nnext", $status:expr, $seen:expr, $next:expr $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("\nСобеседник · {status}\nПоследняя связь · {seen}\nСледующая попытка · {next}" $(, $arg)* , status = $status, seen = $seen, next = $next) } else { format!("\nPeer · {status}\nLast connection · {seen}\nNext attempt · {next}" $(, $arg)* , status = $status, seen = $seen, next = $next) } };
     ("nutc_events_n" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("\nСобытия UTC · {}\n{}" $(, $arg)* ) } else { format!("\nUTC events · {}\n{}" $(, $arg)* ) } };
     ("peertalk_could_not_start_n" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Не удалось запустить PeerTalk.\n{}" $(, $arg)* ) } else { format!("PeerTalk could not start.\n{}" $(, $arg)* ) } };
-    ("peertalk_protocol_3_2_nlocal_addresses", $count:expr, $lan:expr, $dht:expr, $messages:expr, $pending:expr $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("PeerTalk {} · {} · протокол 3 / 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}" $(, $arg)* , count = $count, lan = $lan, dht = $dht, messages = $messages, pending = $pending) } else { format!("PeerTalk {} · {} · protocol 3 / 2\nLocal addresses and UDP routes — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nNetwork probes — {}\n{}\nQueued · {messages} messages, {pending} contact operations" $(, $arg)* , count = $count, lan = $lan, dht = $dht, messages = $messages, pending = $pending) } };
+    ("peertalk_protocol_3_2_nlocal_addresses", $count:expr, $lan:expr, $dht:expr, $messages:expr, $pending:expr $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("PeerTalk {} · {} · QUIC 4 / 3 / 2 · TCP/TLS 3 / 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}" $(, $arg)* , count = $count, lan = $lan, dht = $dht, messages = $messages, pending = $pending) } else { format!("PeerTalk {} · {} · QUIC 4 / 3 / 2 · TCP/TLS 3 / 2\nLocal addresses and UDP routes — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nNetwork probes — {}\n{}\nQueued · {messages} messages, {pending} contact operations" $(, $arg)* , count = $count, lan = $lan, dht = $dht, messages = $messages, pending = $pending) } };
     ("quiet" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Тихо · {}" $(, $arg)* ) } else { format!("Quiet · {}" $(, $arg)* ) } };
     ("refresh_route" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Обновить маршрут · {}" $(, $arg)* ) } else { format!("Refresh route · {}" $(, $arg)* ) } };
     ("reply_quote", $quote:expr $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Ответ · {quote}" $(, $arg)* , quote = $quote) } else { format!("Reply · {quote}" $(, $arg)* , quote = $quote) } };
