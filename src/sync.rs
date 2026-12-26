@@ -67,7 +67,7 @@ pub(super) fn register(
 ) -> Result<Option<Proposal>> {
     ensure!(
         p.version == 2 && valid_uid(&p.op) && p.revision > 0,
-        "Некорректная операция"
+        crate::i18n::t("invalid_operation")
     );
     if p.intent == Intent::Offer {
         check_profile(&p.name, &p.avatar)?;
@@ -78,7 +78,7 @@ pub(super) fn register(
     if let Some(op) = expected {
         ensure!(
             old.as_ref().is_some_and(|x| x.sync.op == op),
-            "Запрос уже изменился"
+            crate::i18n::t("request_already_changed_2")
         );
     }
     if old.is_none() && p.intent != Intent::Offer {
@@ -96,11 +96,11 @@ pub(super) fn register(
             sync,
         }
     });
-    ensure!(contact.status != Status::Blocked, "Заблокирован");
+    ensure!(contact.status != Status::Blocked, crate::i18n::t("blocked"));
     let newer = p.revision > contact.sync.remote_revision;
     ensure!(
         newer || (contact.sync.remote == p.op && p.revision == contact.sync.remote_revision),
-        "Устаревшее действие"
+        crate::i18n::t("outdated_action")
     );
     let was = contact.status;
     contact.sync.remote = p.op.clone();
@@ -155,8 +155,13 @@ pub(super) fn register(
                 .filter(|x| x.status == Status::Incoming)
                 .count()
                 < 20,
-            "Слишком много запросов"
+            crate::i18n::t("too_many_requests")
         );
+        // Only new inbox transitions consume a slot. Replays and answers remain idempotent.
+        let mut recent = c.incoming_requests.lock().unwrap();
+        recent.retain(|time| time.elapsed() < Duration::from_secs(60));
+        ensure!(recent.len() < 12, crate::i18n::t("request_limit_reached"));
+        recent.push(Instant::now());
     }
     let duplicate = notify
         && db
@@ -168,11 +173,11 @@ pub(super) fn register(
     db.set(id, contact)?;
     drop(db);
     if duplicate {
-        c.notice("Знакомое имя с другим ключом. Сверьте отпечатки.");
+        c.notice(crate::i18n::t("known_name_with_a_different_key"));
     }
     if notify {
         c.trace(id, "CONTACT_REQUEST_RECEIVED");
-        (c.emit)(Event::Alert("Новый запрос в контакты"));
+        (c.emit)(Event::Alert(crate::i18n::t("new_contact_request")));
     }
     if changed {
         c.changed();
@@ -181,10 +186,14 @@ pub(super) fn register(
 }
 pub(super) fn commit(c: &Core, id: &str, local: &str, remote: &str) -> Result<()> {
     let mut db = c.db();
-    let mut x = db.contacts.get(id).context("Нет контакта")?.clone();
+    let mut x = db
+        .contacts
+        .get(id)
+        .context(crate::i18n::t("no_contact"))?
+        .clone();
     ensure!(
         x.sync.op == local && x.sync.remote == remote && x.status.consent(),
-        "Состояние изменилось"
+        crate::i18n::t("state_changed")
     );
     x.status = Status::Friend;
     x.sync.outstanding = false;
@@ -205,10 +214,10 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
     if outbound {
         let p = {
             let db = c.db();
-            let x = db.contacts.get(id).context("Нет контакта")?;
+            let x = db.contacts.get(id).context(crate::i18n::t("no_contact"))?;
             ensure!(
                 x.status != Status::Blocked && (x.status.consent() || x.sync.outstanding),
-                "Нет исходящего действия"
+                crate::i18n::t("no_outgoing_action")
             );
             proposal(&db, x)
         };
@@ -219,10 +228,17 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
             c.changed();
         }
         let a: Answer = recv(r).await?;
-        ensure!(a.ack == p.op, "Нет подтверждения операции");
+        ensure!(
+            a.ack == p.op,
+            crate::i18n::t("no_operation_acknowledgement")
+        );
         if p.intent != Intent::Offer {
             let mut db = c.db();
-            let mut x = db.contacts.get(id).context("Нет контакта")?.clone();
+            let mut x = db
+                .contacts
+                .get(id)
+                .context(crate::i18n::t("no_contact"))?
+                .clone();
             if x.sync.op == p.op {
                 x.sync.outstanding = false;
                 db.set(id, x)?;
@@ -231,7 +247,7 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
             c.changed();
             return Ok(false);
         }
-        let other = a.reply.context("Нет ответа")?;
+        let other = a.reply.context(crate::i18n::t("no_response"))?;
         register(c, id, &other, Some(&p.op))?;
         if other.intent != Intent::Offer {
             return Ok(false);
@@ -247,7 +263,7 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
         let ack: Commit = recv(r).await?;
         ensure!(
             ack.receiver == p.op && ack.sender == other.op,
-            "Неверное подтверждение"
+            crate::i18n::t("invalid_acknowledgement")
         );
         commit(c, id, &p.op, &other.op)?;
     } else {
@@ -270,7 +286,7 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
         let proof: Commit = recv(r).await?;
         ensure!(
             proof.receiver == local && proof.sender == p.op,
-            "Устаревшее подтверждение"
+            crate::i18n::t("outdated_acknowledgement")
         );
         commit(c, id, &local, &p.op)?;
         send(
@@ -290,6 +306,32 @@ mod checks {
     use super::*;
     fn new(dir: &std::path::Path) -> Shared {
         Core::new(Db::load(dir).unwrap(), |_| {})
+    }
+    #[test]
+    fn request_burst_preserves_retries() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("pt-rate-{}", uid()));
+        let c = new(&dir);
+        for i in 0..13 {
+            let peer = display(iroh::SecretKey::from_bytes(&random()).public());
+            let p = Proposal {
+                version: 2,
+                op: uid(),
+                revision: 1,
+                intent: Intent::Offer,
+                name: "Tea".into(),
+                avatar: String::new(),
+            };
+            if i == 12 {
+                assert!(register(&c, &peer, &p, None).is_err());
+                assert!(c.db().status(&peer).is_none());
+                c.incoming_requests.lock().unwrap().clear();
+            }
+            register(&c, &peer, &p, None)?;
+            register(&c, &peer, &p, None)?;
+        }
+        drop(c);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
     async fn talk(a: &Core, b: &Core) -> Result<(bool, bool)> {
         let ia = display(a.db().id());

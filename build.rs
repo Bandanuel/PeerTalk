@@ -37,6 +37,8 @@ fn main() {
         res.set_icon("ui/app.ico")
             .set("FileDescription", "PeerTalk")
             .set("ProductName", "PeerTalk")
+            .set("ProductVersion", env!("CARGO_PKG_VERSION"))
+            .set("FileVersion", env!("CARGO_PKG_VERSION"))
             .compile()
             .expect("Windows SDK resource compiler");
     }

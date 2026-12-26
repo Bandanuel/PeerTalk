@@ -1,0 +1,15 @@
+# PeerTalk privacy notice · 0.5.0-beta.1
+
+[Русский](PRIVACY.ru.md) · [Security contact](SECURITY.md)
+
+PeerTalk creates a local identity without account registration. The client stores a protected key, settings, contacts, group state, local message history, transfer data and an outgoing queue. SQLite stores encrypted application payloads alongside readable indexes and metadata such as peer references, times and delivery state. Keys depend on the current OS account or device key store.
+
+- Installed Windows uses `%LOCALAPPDATA%\PeerTalkData`. Portable Windows uses `PeerTalkData` beside the executable. A profile override can change this. Linux uses `$XDG_DATA_HOME/peertalk` or `~/.local/share/peertalk`. Android uses private app storage excluded from standard backup.
+- Recipients get your ID, chosen name, avatar and the content you send. Connected clients may exchange presence, typing, delivery and read information. Direct peers can learn your IP address. A signed invitation contains network addresses and ports. Treat it as private, even after its one-hour validity.
+- By default, local discovery, public discovery, DHT and relay assistance may operate. Local discovery announces identity on the LAN. A resolver, bootstrap service, relay or network operator may observe IP addresses, peer lookups, timing and traffic volumes. Relay infrastructure can see encrypted traffic. Direct-only disables relay use and may publish reachable addresses. Local-only is separate. PeerTalk does not control third-party retention.
+- No built-in analytics, advertising SDK or automatic crash/diagnostic upload was identified in this review. A local diagnostic log records operational states. Network diagnostics include UTC events and shortened labels. Review before copying and redact any identifiers before sharing. Clipboard history and OS notifications may retain data.
+- Microphone, camera, screen and optional system audio can expose sensitive material. On Android, network access and connection state support communication, audio and Bluetooth permissions support calls and routing, notifications and foreground services support ongoing calls or sharing. Screen capture uses system consent. Files and backups use the system picker. Permissions depend on OS and features.
+- History is enabled initially. Disabling it still permits a delivery queue. Clear a chat or remove a profile folder only after saving needed data and quitting. Uninstalling Windows leaves profile data. Removing Android app data can permanently remove keys. Deletion cannot erase recipients' copies, other backups, exports, screenshots or external logs.
+- Export contains the identity secret, name and avatar. Protect the export with a unique password, stored separately. There is no central password recovery. Transfer one identity between devices with the previous copy offline.
+
+This notice describes the reviewed client. Operator contact details, jurisdiction-specific obligations and publication disclosures need owner review before distribution.

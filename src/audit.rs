@@ -235,7 +235,7 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
                     .context("QA window not found")?;
                 drop(list);
                 t.set_target(pos as i32);
-                t.set_loopback(true);
+                t.set_loopback(false);
                 a.control(t, "preview", "", 0)?;
             } else if s == "volume" {
                 let id = a.core.sound.peers().keys().next().context("peer")?.clone();

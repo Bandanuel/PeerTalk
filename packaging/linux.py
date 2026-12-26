@@ -10,7 +10,7 @@ import tomllib
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text("utf8"))["package"]["version"]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text("utf8"))["package"]["version"].replace("-", "~", 1)
 EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "1704067200"))
 BLOCK = 131072
 DESKTOP = b"""[Desktop Entry]

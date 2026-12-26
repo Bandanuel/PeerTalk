@@ -22,13 +22,13 @@ pub use backend::{Target, targets};
 pub const MAX: usize = 384 * 1024;
 pub fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     use image::ImageDecoder;
-    ensure!(bytes.len() <= MAX, "Размер показа");
+    ensure!(bytes.len() <= MAX, crate::i18n::t("stream_size"));
     let d = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg)
         .into_decoder()?;
     let (w, h) = d.dimensions();
     ensure!(
         w <= 1280 && h <= 720 && w > 0 && h > 0,
-        "Размер изображения"
+        crate::i18n::t("image_size")
     );
     Ok((
         image::DynamicImage::from_decoder(d)?.into_rgb8().into_raw(),
@@ -44,7 +44,7 @@ fn encode(rgb: &[u8], w: u32, h: u32, quality: u8) -> Result<Vec<u8>> {
         h,
         image::ExtendedColorType::Rgb8,
     )?;
-    ensure!(data.len() <= MAX, "Большой кадр");
+    ensure!(data.len() <= MAX, crate::i18n::t("large_frame"));
     Ok(data)
 }
 pub static WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -57,26 +57,31 @@ impl Drop for Active {
 pub fn preview(c: Shared, t: Target, profile: i32) -> Result<()> {
     ensure!(
         c.sound.destinations().is_some() && c.sound.share_owner().is_none(),
-        "Нужен активный звонок без другой демонстрации."
+        crate::i18n::t("an_active_call_with_no_other")
     );
     ensure!(
         targets()
             .iter()
             .any(|v| v.handle == t.handle && v.monitor == t.monitor && v.name == t.name),
-        "Обновите список источников"
+        crate::i18n::t("refresh_source_list")
     );
     c.sound.stop_share();
     let token = c.sound.preview.load(Relaxed);
     let rt = tokio::runtime::Handle::current();
-    std::thread::Builder::new().name("screen".into()).spawn(move||{
-    WORKERS.fetch_add(1,Relaxed);let _active=Active;
-    let res=capture(&c,t,profile,token,rt);
-    if c.sound.preview.load(Relaxed)==token{
-        c.sound.stop_share();
-        if res.is_err(){c.notice("Показ остановлен. Проверьте окно, видеодрайвер и разрешение системы на захват.");}
-        c.changed()
-    }
- })?;
+    std::thread::Builder::new()
+        .name("screen".into())
+        .spawn(move || {
+            WORKERS.fetch_add(1, Relaxed);
+            let _active = Active;
+            let res = capture(&c, t, profile, token, rt);
+            if c.sound.preview.load(Relaxed) == token {
+                c.sound.stop_share();
+                if res.is_err() {
+                    c.notice(crate::i18n::t("sharing_stopped_check_the_window_video"));
+                }
+                c.changed()
+            }
+        })?;
     Ok(())
 }
 fn capture(
@@ -133,7 +138,10 @@ fn capture(
                 *c.sound.latest.lock().unwrap() = Some((rgb.clone(), w, h));
             }
         }
-        ensure!(last.elapsed().as_secs() < 45, "Источник не отвечает");
+        ensure!(
+            last.elapsed().as_secs() < 45,
+            crate::i18n::t("source_unresponsive")
+        );
         if sharing
             && (fresh
                 || !send_last

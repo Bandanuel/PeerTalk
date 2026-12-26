@@ -4,8 +4,12 @@ use crate::vault::*;
 use anyhow::{Context, Result, bail, ensure};
 use iroh::EndpointId;
 pub use room::*;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -13,6 +17,9 @@ use std::{
     path::{Path, PathBuf},
 };
 pub const CHUNK: usize = 65536;
+pub fn stored_size(n: u64) -> u64 {
+    n.saturating_add(n.div_ceil(CHUNK as u64) * 40)
+}
 pub const MAX_FILE: u64 = 32 * 1024 * 1024;
 pub const MAX_TEXT: usize = 8192;
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -38,7 +45,7 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
-            name: "Мой профиль".into(),
+            name: crate::i18n::t("my_profile").into(),
             audio: Default::default(),
             prefs: Default::default(),
             presence: 0,
@@ -141,11 +148,11 @@ impl Body {
     }
     pub fn summary(&self) -> String {
         if self.deleted {
-            "Сообщение удалено".into()
+            crate::i18n::t("message_deleted").into()
         } else if self.voice {
-            "Голосовое сообщение".into()
+            crate::i18n::t("voice_message").into()
         } else if !self.file.is_empty() {
-            format!("Файл · {}", self.file)
+            tf!("file", self.file)
         } else {
             self.text.clone()
         }
@@ -157,33 +164,60 @@ impl Body {
                 && self.quote.len() <= 600
                 && self.text.len() <= MAX_TEXT
                 && self.size <= MAX_FILE,
-            "Предел размера сообщения или файла"
+            crate::i18n::t("message_or_file_size_limit")
         );
         ensure!(
-            self.file.chars().count() <= 180
+            (self.file.is_empty() || portable_filename(&self.file))
+                && self.file.chars().count() <= 180
                 && !self
                     .file
                     .contains(['\\', '/', ':', '<', '>', '|', '?', '*', '"'])
                 && safe_label(&self.file),
-            "Недопустимое имя файла"
+            crate::i18n::t("invalid_file_name")
         );
-        ensure!(!self.voice || self.file == "voice.ptv", "Неверное аудио");
-        ensure!(!self.file.is_empty() || self.size == 0, "Файл без имени");
+        ensure!(
+            !self.voice || self.file == "voice.ptv",
+            crate::i18n::t("invalid_audio")
+        );
+        ensure!(
+            !self.file.is_empty() || self.size == 0,
+            crate::i18n::t("unnamed_file")
+        );
         ensure!(
             !self.deleted
                 || (self.text.is_empty() && self.file.is_empty() && self.quote.is_empty()),
-            "Неверный формат удаления"
+            crate::i18n::t("invalid_deletion_format")
         );
         ensure!(
             self.deleted || !self.text.trim().is_empty() || !self.file.is_empty(),
-            "Пустое сообщение"
+            crate::i18n::t("empty_message")
         );
         ensure!(
             self.file.is_empty() || (self.rev == 0 && self.text.is_empty()),
-            "Нельзя менять вложение"
+            crate::i18n::t("cannot_edit_attachment")
         );
         Ok(())
     }
+}
+// File names are suggestions only. Stored attachments use independent random tokens.
+fn portable_filename(s: &str) -> bool {
+    let stem = s
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["LPT", "COM"].iter().any(|p| {
+        stem.strip_prefix(p)
+            .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+    });
+    !device
+        && !s.ends_with([' ', '.'])
+        && !s.starts_with('.')
+        && !s.contains(['\u{061c}', '\u{200e}', '\u{200f}', '\u{200b}', '\u{feff}'])
 }
 pub fn valid_uid(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit())
@@ -217,6 +251,7 @@ pub struct Db {
     pub contacts: BTreeMap<String, Contact>,
     sql: Connection,
     _lock: fs::File,
+    reserved: Arc<AtomicU64>,
     volatile: bool,
 }
 #[path = "profiles.rs"]
@@ -230,9 +265,22 @@ impl Db {
             .truncate(false)
             .open(dir.join("lock"))?;
         fs2::FileExt::try_lock_exclusive(&lock)
-            .context("Этот профиль уже открыт. Проверьте значок PeerTalk в трее.")?;
+            .context(crate::i18n::t("this_profile_is_already_open_check"))?;
         let keys = Keys::load(dir)?;
-        let sql = Connection::open(dir.join("peertalk.db"))?;
+        let path = dir.join("peertalk.db");
+        ensure!(
+            !path.try_exists()? || path.metadata()?.len() > 0,
+            crate::i18n::t("empty_database_restore_your_original_data")
+        );
+        let sql =
+            Connection::open(&path).context(crate::i18n::t("cannot_open_profile_database"))?;
+        let integrity = sql
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+            .context(crate::i18n::t("damaged_profile_database_restore_a_backup"))?;
+        ensure!(
+            integrity == "ok",
+            crate::i18n::t("damaged_profile_database_restore_a_backup")
+        );
         sql.execute_batch(
             "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-768;
    CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, data BLOB NOT NULL);",
@@ -312,6 +360,7 @@ impl Db {
             rooms,
             sql,
             _lock: lock,
+            reserved: Default::default(),
             volatile,
         };
         db.put("me", &db.profile)?;
@@ -346,7 +395,7 @@ impl Db {
     pub fn configure(&mut self, p: Profile) -> Result<()> {
         ensure!(
             valid_name(&p.name),
-            "Имя должно содержать от 1 до 40 символов"
+            crate::i18n::t("name_must_be_1_40_characters")
         );
         self.put("me", &p)?;
         self.profile = p;
@@ -356,7 +405,7 @@ impl Db {
         self.remote(id)?;
         ensure!(
             self.contacts.contains_key(id) || self.contacts.len() < 300,
-            "Достигнут лимит контактов"
+            crate::i18n::t("contact_limit_reached")
         );
         if self.contacts.get(id) != Some(&c) {
             self.put(id, &c)?;
@@ -366,8 +415,11 @@ impl Db {
     }
     pub fn remote(&self, id: &str) -> Result<()> {
         let pk = parse(id)?;
-        ensure!(pk != self.id(), "Это ваш ID");
-        ensure!(display(pk) == id, "Нужен полный ID контакта");
+        ensure!(pk != self.id(), crate::i18n::t("this_is_your_own_id"));
+        ensure!(
+            display(pk) == id,
+            crate::i18n::t("full_contact_id_required")
+        );
         Ok(())
     }
     pub fn status(&self, id: &str) -> Option<Status> {
@@ -377,7 +429,11 @@ impl Db {
         self.contacts.get(id).map(|c| c.status)
     }
     pub fn change(&mut self, id: &str, status: Status) -> Result<()> {
-        let mut c = self.contacts.get(id).context("Нет контакта")?.clone();
+        let mut c = self
+            .contacts
+            .get(id)
+            .context(crate::i18n::t("no_contact"))?
+            .clone();
         if c.status == status {
             return Ok(());
         }
@@ -396,7 +452,10 @@ impl Db {
             return Ok(display(self.id()));
         };
         self.remote(id)?;
-        ensure!(self.contacts.contains_key(id), "Контакт недоступен");
+        ensure!(
+            self.contacts.contains_key(id),
+            crate::i18n::t("contact_unavailable")
+        );
         Ok(id.to_owned())
     }
     pub fn preview_target(&self, s: &str) -> Result<String> {
@@ -404,23 +463,23 @@ impl Db {
         let id = display(key);
         self.remote(&id)?;
         match self.status(&id) {
-            Some(Status::Blocked) => bail!("Сначала разблокируйте контакт"),
-            Some(Status::Incoming) => Ok(format!("Подтвердить запрос · {}", brief(&id))),
+            Some(Status::Blocked) => bail!(crate::i18n::t("unblock_this_contact_first")),
+            Some(Status::Incoming) => Ok(tf!("accept_request", brief(&id))),
             Some(status) if status.consent() && route.is_some() => {
-                Ok(format!("Обновить маршрут · {}", brief(&id)))
+                Ok(tf!("refresh_route", brief(&id)))
             }
-            Some(Status::Pending) => bail!("Запрос в очереди"),
+            Some(Status::Pending) => bail!(crate::i18n::t("request_queued")),
             Some(status) if status.consent() || status == Status::Rejected => {
-                bail!("Контакт уже добавлен")
+                bail!(crate::i18n::t("contact_already_added"))
             }
-            _ if route.is_some() => Ok(format!("Подписанное приглашение · {}", brief(&id))),
+            _ if route.is_some() => Ok(tf!("signed_invitation", brief(&id))),
             _ => Ok(id),
         }
     }
     pub fn add(&mut self, s: &str) -> Result<String> {
         let (key, route) = decode_target(s)?;
         let id = display(key);
-        ensure!(key != self.id(), "Это ваш ID");
+        ensure!(key != self.id(), crate::i18n::t("this_is_your_own_id"));
         let mut contact = self.contacts.get(&id).cloned().unwrap_or_else(|| Contact {
             name: id[..17].into(),
             status: Status::Pending,
@@ -431,7 +490,7 @@ impl Db {
         if !contact.sync.op.is_empty() {
             ensure!(
                 contact.status != Status::Blocked,
-                "Сначала разблокируйте контакт."
+                crate::i18n::t("unblock_this_contact_first_2")
             );
             match contact.status {
                 Status::Incoming => {
@@ -444,7 +503,7 @@ impl Db {
                 }
                 _ => ensure!(
                     route.is_some(),
-                    "Контакт уже добавлен. Откройте его или вставьте свежее приглашение."
+                    crate::i18n::t("contact_already_added_open_the_chat")
                 ),
             }
         } else {
@@ -495,12 +554,17 @@ impl Db {
             if accept(&body)
                 && (needle.is_empty() || body.summary().to_lowercase().contains(&needle))
             {
+                let token: String = row.get(5)?;
+                ensure!(
+                    token.is_empty() || valid_uid(&token),
+                    crate::i18n::t("invalid_attachment_reference")
+                );
                 res.push(Entry {
                     body,
                     own,
                     stamp: row.get(2)?,
                     state: row.get(4)?,
-                    token: row.get(5)?,
+                    token,
                 });
                 if res.len() >= limit {
                     break;
@@ -510,7 +574,7 @@ impl Db {
         Ok(res)
     }
     pub fn get(&self, id: &str, uid: &str, own: bool) -> Result<Option<Entry>> {
-        ensure!(valid_uid(uid), "Неверное сообщение");
+        ensure!(valid_uid(uid), crate::i18n::t("invalid_message"));
         Ok(self
             .query(id, &format!("uid='{uid}' AND own={}", own as i32), 1, "")?
             .pop())
@@ -533,7 +597,7 @@ impl Db {
     pub fn record(&self, id: &str, b: &Body, own: bool, token: &str) -> Result<bool> {
         if let Some(r) = self.rooms.get(id) {
             let me = display(self.id());
-            ensure!(own && r.active(&me), "Вступите в группу");
+            ensure!(own && r.active(&me), crate::i18n::t("join_the_group"));
             let mut body = b.clone();
             body.room = id.into();
             body.author = me.clone();
@@ -545,7 +609,7 @@ impl Db {
                 .collect();
             ensure!(
                 !body.targets.is_empty(),
-                "Дождитесь вступления друзей в группу."
+                crate::i18n::t("wait_for_your_friends_to_join")
             );
             return self.record_at(id, &body, own, token, chrono::Utc::now().timestamp());
         }
@@ -569,7 +633,7 @@ impl Db {
                         .rooms
                         .get(id)
                         .is_some_and(|r| r.active(&display(self.id())) && r.active(&b.author))),
-            "Сначала добавьте собеседника в контакты"
+            crate::i18n::t("add_this_person_to_your_contacts")
         );
         b.check()?;
         let old = self.get(id, &b.uid, own)?;
@@ -579,10 +643,10 @@ impl Db {
             }
             ensure!(
                 b.deleted || (b.file.is_empty() && e.body.file.is_empty()),
-                "Нельзя изменить файл"
+                crate::i18n::t("cannot_edit_a_file")
             );
         } else if own {
-            ensure!(self.count(id, true, 0)? < 256, "Очередь заполнена")
+            ensure!(self.count(id, true, 0)? < 256, crate::i18n::t("queue_full"))
         }
         let aad = format!("{id}:{own}:{}:{}", b.uid, b.rev);
         let data = seal(&self.keys.key, &aad, &serde_json::to_vec(b)?)?;
@@ -591,7 +655,7 @@ impl Db {
                 .query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))?
                 < 131072
                 || b.deleted,
-            "База достигла лимита"
+            crate::i18n::t("database_limit_reached")
         );
         let clock = chrono::Utc::now().timestamp();
         let now = if (946684800..=clock + 300).contains(&stamp) {
@@ -601,7 +665,7 @@ impl Db {
         };
         self.sql.execute("INSERT INTO msgs VALUES(?,?,?,?,?,0,?,?) ON CONFLICT(peer,uid,own) DO UPDATE SET data=excluded.data,state=0,rev=excluded.rev,token=excluded.token",params![id,b.uid,own,now,b.rev,token,data])?;
         if let Some(e) = old
-            && !e.token.is_empty()
+            && valid_uid(&e.token)
         {
             let _ = fs::remove_file(self.file(&e.token));
         }
@@ -622,30 +686,49 @@ impl Db {
     pub fn file(&self, token: &str) -> PathBuf {
         self.dir.join("files").join(token)
     }
-    pub fn available(&self, size: u64) -> Result<bool> {
-        let used: Option<i64> = self
-            .sql
-            .query_row("SELECT sum(length(data)) FROM msgs", [], |r| r.get(0))
-            .optional()?
-            .flatten();
-        let mut sum = used.unwrap_or(0) as u64 + size;
-        for f in fs::read_dir(self.dir.join("files"))?.flatten() {
-            sum += f.metadata()?.len();
+    // Serialized by the database mutex. Concurrent transfers must see
+    // one another's reservations even before the first chunk reaches disk.
+    pub fn reserve(&self, size: u64) -> Result<Reservation> {
+        ensure!(
+            size <= MAX_FILE,
+            crate::i18n::t("attachment_limit_exceeded")
+        );
+        let bytes = stored_size(size).max(4096);
+        let pending = self.reserved.load(Relaxed).saturating_add(bytes);
+        ensure!(
+            fs2::available_space(&self.dir)? >= pending.saturating_add(32 * 1024 * 1024),
+            crate::i18n::t("insufficient_free_space")
+        );
+        let mut used = self
+            .dir
+            .join("peertalk.db")
+            .metadata()?
+            .len()
+            .saturating_add(pending);
+        for item in fs::read_dir(self.dir.join("files"))? {
+            used = used.saturating_add(item?.metadata()?.len().max(4096));
         }
-        Ok(sum < 1024 * 1024 * 1024)
+        ensure!(
+            used <= 1024 * 1024 * 1024,
+            crate::i18n::t("1_gb_storage_limit_free_up")
+        );
+        self.reserved.fetch_add(bytes, Relaxed);
+        Ok(Reservation(self.reserved.clone(), bytes))
     }
     pub fn cancel_attachment(&self, id: &str, uid: &str) -> Result<()> {
-        let e = self.get(id, uid, true)?.context("Вложение уже удалено.")?;
+        let e = self
+            .get(id, uid, true)?
+            .context(crate::i18n::t("attachment_already_deleted"))?;
         ensure!(
             e.state == 0 && !e.body.file.is_empty() && valid_uid(&e.token),
-            "Передача уже завершена."
+            crate::i18n::t("transfer_already_complete")
         );
         ensure!(
             self.sql.execute(
                 "DELETE FROM msgs WHERE peer=? AND uid=? AND own=1 AND state=0",
                 params![id, uid]
             )? == 1,
-            "Не удалось отменить передачу."
+            crate::i18n::t("cannot_cancel_transfer")
         );
         let _ = fs::remove_file(self.file(&e.token));
         Ok(())
@@ -658,10 +741,7 @@ impl Db {
             ..Body::new(String::new())
         };
         body.check()?;
-        ensure!(
-            self.available(size)?,
-            "Лимит хранилища 1 ГБ. Освободите место и повторите отправку."
-        );
+        let reservation = self.reserve(size)?;
         let token = uid();
         let path = self.file(&token);
         let file = fs::File::create_new(&path)?;
@@ -672,6 +752,7 @@ impl Db {
             file: Some(file),
             key: self.keys.key.clone(),
             committed: false,
+            _reservation: reservation,
         })
     }
     pub fn attach(
@@ -687,18 +768,22 @@ impl Db {
         pending.commit(self, id)
     }
     pub fn extract(&self, e: &Entry, mut w: impl Write) -> Result<()> {
-        ensure!(valid_uid(&e.token), "Вложение недоступно");
+        ensure!(
+            valid_uid(&e.token),
+            crate::i18n::t("attachment_unavailable")
+        );
         let mut f = fs::File::open(self.file(&e.token))?;
+        ensure!(
+            e.body.size <= MAX_FILE && f.metadata()?.len() == stored_size(e.body.size),
+            crate::i18n::t("invalid_attachment_size")
+        );
         let mut left = e.body.size;
+        let mut buffer = vec![0; left.min(CHUNK as u64) as usize + 40];
         while left > 0 {
             let n = left.min(CHUNK as u64);
-            let mut data = vec![0; n as usize + 40];
-            f.read_exact(&mut data)?;
-            w.write_all(&open(
-                &self.keys.key,
-                &format!("{}:{left}", e.token),
-                &data,
-            )?)?;
+            let data = &mut buffer[..n as usize + 40];
+            f.read_exact(data)?;
+            w.write_all(&open(&self.keys.key, &format!("{}:{left}", e.token), data)?)?;
             left -= n
         }
         Ok(())
@@ -732,6 +817,12 @@ impl Drop for Db {
     }
 }
 
+pub struct Reservation(Arc<AtomicU64>, u64);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Relaxed);
+    }
+}
 // Encrypt large attachments without holding the contact/history database lock.
 pub struct Attachment {
     path: PathBuf,
@@ -740,10 +831,14 @@ pub struct Attachment {
     file: Option<fs::File>,
     key: zeroize::Zeroizing<[u8; 32]>,
     committed: bool,
+    _reservation: Reservation,
 }
 impl Attachment {
     pub fn write(&mut self, mut input: impl Read) -> Result<()> {
-        let f = self.file.as_mut().context("Файл уже подготовлен")?;
+        let f = self
+            .file
+            .as_mut()
+            .context(crate::i18n::t("file_already_prepared"))?;
         let mut left = self.body.size;
         while left > 0 {
             let n = left.min(CHUNK as u64);
@@ -757,9 +852,12 @@ impl Attachment {
         Ok(())
     }
     pub fn commit(mut self, db: &Db, id: &str) -> Result<()> {
-        ensure!(self.file.is_none(), "Вложение ещё не готово");
+        ensure!(
+            self.file.is_none(),
+            crate::i18n::t("attachment_is_not_ready_yet")
+        );
         self.committed = db.record(id, &self.body, true, &self.token)?;
-        ensure!(self.committed, "Файл уже добавлен");
+        ensure!(self.committed, crate::i18n::t("file_already_added"));
         Ok(())
     }
 }

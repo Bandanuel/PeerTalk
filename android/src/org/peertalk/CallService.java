@@ -29,9 +29,9 @@ public final class CallService extends Service {
     void foreground(boolean sharing){
         Intent stop=new Intent(this,CallService.class).setAction("end").putExtra("ticket",ticket);
         Notification note=new Notification.Builder(this,"talk").setContentTitle("PeerTalk")
-            .setContentText(sharing?"Передаётся экран и идёт разговор":"Идёт голосовой разговор")
+            .setContentText(sharing?Strings.t("sharing_screen_during_call"):Strings.t("voice_call_in_progress"))
             .setContentIntent(App.open(this)).setSmallIcon(R.drawable.icon).setOngoing(true)
-            .addAction(new Notification.Action.Builder(null,"Завершить",PendingIntent.getService(this,stopAction,stop,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT)).build())
+            .addAction(new Notification.Action.Builder(null,Strings.t("end_call"),PendingIntent.getService(this,stopAction,stop,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT)).build())
             .build();
         if(Build.VERSION.SDK_INT>=30)startForeground(4,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE|
             (sharing?ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION:0));
@@ -61,7 +61,7 @@ public final class CallService extends Service {
             else if("stopCapture".equals(cmd))stopShare();
             else if(current(App.run("service"))){
                 try{foreground(true);capture(i);}
-                catch(Exception ex){stopShare();toast("Система не разрешила показ");}
+                catch(Exception ex){stopShare();toast(Strings.t("screen_sharing_denied"));}
             }
             return START_NOT_STICKY;
         }
@@ -86,7 +86,7 @@ public final class CallService extends Service {
               .setOnAudioFocusChangeListener(n->{
                   if(ending||session!=generation||!current(App.run("service")))return;
                   if(n==AudioManager.AUDIOFOCUS_LOSS)finishCall();
-                  else if(n<0){App.run("mute","on",true);toast("Микрофон выключен при смене аудиофокуса");}
+                  else if(n<0){App.run("mute","on",true);toast(Strings.t("microphone_muted_after_audio_focus_changed"));}
               }).build();
             if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED)throw new IllegalStateException();
             audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
@@ -100,7 +100,7 @@ public final class CallService extends Service {
                 foreground(false);
                 App.ui.post(check);
             }
-        }catch(Exception ex){toast("Нужны разрешение микрофона и аудиофокус");finishCall();}
+        }catch(Exception ex){toast(Strings.t("microphone_permission_and_audio_focus_required"));finishCall();}
         return START_NOT_STICKY;
     }
     void toast(String text){if(!CallRequest.clean(text).isEmpty())Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
@@ -130,7 +130,7 @@ public final class CallService extends Service {
             reader.getSurface(),null,null);
         boolean sound=false;
         if(i.getBooleanExtra("sound",false)&&Build.VERSION.SDK_INT>=29){
-            try{playback();sound=true;}catch(Exception e){toast("Захват звука приложений недоступен");}
+            try{playback();sound=true;}catch(Exception e){toast(Strings.t("app_audio_capture_unavailable"));}
         }
         String error=App.failure(App.run("capture","sound",sound,"ticket",ticket));
         if(!error.isEmpty()){toast(error);stopShare();}

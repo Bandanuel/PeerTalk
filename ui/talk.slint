@@ -1,8 +1,9 @@
+import { Language } from "locale.slint";
 import { Slider,ComboBox,ScrollView } from "std-widgets.slint";
 import { Label, Button, Face, Rule, Check } from "widgets.slint";
 export struct Speaker { id:string, name:string, pic:image, initial:string, status:string, speaking:bool, gain:int, self-user:bool, tint:color }
 export component Talk inherits Window{
-    title:"PeerTalk · Разговор";icon:@image-url("tray.png");background:#f7f9ef;
+    title:Language.msg-peertalk_call;icon:@image-url("tray.png");background:#f7f9ef;
     min-width:360px;min-height:315px;preferred-width:796px;preferred-height:548px;
     default-font-family:"Segoe UI";default-font-size:14px;
     in-out property <[Speaker]> cards;
@@ -41,27 +42,27 @@ export component Talk inherits Window{
         if !root.full:HorizontalLayout{spacing:8px;height:32px;
             Image{source:@image-url("logo.svg");width:30px;}
             Label{text:root.heading;font-size:16px;font-weight:600;horizontal-stretch:1;}
-            if root.presenting:Label{text:"● Идёт показ";color:#ba3554;font-weight:600;}
-            if root.stage==3:Button{title:root.narrow?"i":"Связь";flat:!root.details;clicked=>{root.details=!root.details;}}
-            Button{title:"Свернуть";flat:true;clicked=>{root.action("hide","",0);}}
+            if root.presenting:Label{text:Language.msg-sharing;color:#ba3554;font-weight:600;}
+            if root.stage==3:Button{title:root.narrow?"i":Language.msg-connection;flat:!root.details;clicked=>{root.details=!root.details;}}
+            Button{title:Language.msg-minimize;flat:true;clicked=>{root.action("hide","",0);}}
         }
         if root.details && !root.full && root.stage==3:Label{text:root.metrics;wrap:word-wrap;font-size:12px;color:#416438;}
         if root.message!="" && !root.full:Label{text:root.message;color:#aa354c;height:21px;}
         if root.viewing || root.presenting || root.choosing || (root.video && root.webcam.width>0):Rectangle{
             vertical-stretch:3;min-height:60px;border-radius:8px;background:#233124;clip:true;
             Image{width:parent.width;height:parent.height;source:root.viewing || root.presenting || root.choosing?root.surface:root.webcam;image-fit:contain;}
-            if !root.choosing:Button{width:148px;title:root.full?"Вернуться":"На весь экран";x:parent.width - self.width - 10px;y:10px;clicked=>{root.action("full","",0);}}
+            if !root.choosing:Button{width:148px;title:root.full?Language.msg-restore:Language.msg-full_screen;x:parent.width - self.width - 10px;y:10px;clicked=>{root.action("full","",0);}}
         }
         if root.choosing:ScrollView{min-height:135px;max-height:194px;horizontal-scrollbar-policy:always-off;
             VerticalLayout{spacing:6px;padding-right:12px;
                 ComboBox{model:root.sources;current-index<=>root.target;enabled:!root.previewing;}
-                ComboBox{model:["480p · 12 кадров/с","720p · 15 кадров/с","720p · 30 кадров/с"];current-index<=>root.quality;enabled:!root.previewing;}
-                Check{caption:"Весь звук устройства Windows";value<=>root.loopback;}
-                Label{text:"Могут быть слышны уведомления и голоса собеседников.";wrap:word-wrap;font-size:12px;}
+                ComboBox{model:[Language.msg-480p_12_fps,Language.msg-720p_15_fps,Language.msg-720p_30_fps];current-index<=>root.quality;enabled:!root.previewing;}
+                Check{caption:Language.msg-system_audio_mix;value<=>root.loopback;}
+                Label{text:Language.msg-others_may_hear_notifications_and_voices;wrap:word-wrap;font-size:12px;}
                 HorizontalLayout{spacing:5px;
-                    Button{title:root.previewing?"Сменить":"Предпросмотр";clicked=>{root.action("preview","",0);}}
-                    Button{title:"Показать";green:true;enabled:root.previewing && root.surface.width>0;clicked=>{root.action("broadcast","",0);}}
-                    Button{title:"Отмена";clicked=>{root.action("stop","",0);}}
+                    Button{title:root.previewing?Language.msg-change:Language.msg-preview;clicked=>{root.action("preview","",0);}}
+                    Button{title:Language.msg-share;green:true;enabled:root.previewing && root.surface.width>0;clicked=>{root.action("broadcast","",0);}}
+                    Button{title:Language.msg-cancel_2;clicked=>{root.action("stop","",0);}}
                 }
             }
         }
@@ -81,30 +82,30 @@ export component Talk inherits Window{
                     }
                     if !person.self-user:Button{flat:true;width:39px;title:"•••";x:parent.width - self.width - 4px;y:2px;clicked=>{root.edit(i);}}
                     if !person.self-user:ContextMenuArea{Menu{
-                        MenuItem{title:"Громкость · "+person.gain+"%";activated=>{root.edit(i);}}
-                        MenuItem{title:person.gain==0?"Включить звук":"Заглушить";activated=>{root.action("volume",person.id,person.gain==0?100:0);}}
-                        MenuItem{title:"Сбросить до 100%";activated=>{root.action("volume",person.id,100);}}
-                        MenuItem{title:"Профиль";activated=>{root.action("profile",person.id,0);}}
-                        MenuItem{title:"Написать";activated=>{root.action("chat",person.id,0);}}
+                        MenuItem{title:Language.msg-volume+person.gain+"%";activated=>{root.edit(i);}}
+                        MenuItem{title:person.gain==0?Language.msg-unmute:Language.msg-mute;activated=>{root.action("volume",person.id,person.gain==0?100:0);}}
+                        MenuItem{title:Language.msg-reset_to_100;activated=>{root.action("volume",person.id,100);}}
+                        MenuItem{title:Language.msg-profile;activated=>{root.action("profile",person.id,0);}}
+                        MenuItem{title:Language.msg-message_2;activated=>{root.action("chat",person.id,0);}}
                     }}
                 }
             }
         }
         if !root.full && !root.choosing:VerticalLayout{spacing:6px;alignment:end;
             if root.narrow && root.stage==3:HorizontalLayout{spacing:4px;
-                Button{title:"Чат";clicked=>{root.action("chat","",0);}}
-                Button{title:"Звук";clicked=>{root.action("settings","",0);}}
-                Button{title:root.video?(root.camera?"Камера выкл.":"Камера вкл."):"Пригласить";clicked=>{root.action(root.video?"camera":"invite","",0);}}
+                Button{title:Language.msg-chat;clicked=>{root.action("chat","",0);}}
+                Button{title:Language.msg-audio;clicked=>{root.action("settings","",0);}}
+                Button{title:root.video?(root.camera?Language.msg-camera_off:Language.msg-camera_on):Language.msg-invite;clicked=>{root.action(root.video?"camera":"invite","",0);}}
             }
             HorizontalLayout{spacing:5px;alignment:center;
-                if root.stage==2:Button{green:true;title:root.video?"Ответить с камерой":"Принять";clicked=>{root.action("answer","",0);}}
-                if root.stage==3:Button{berry:root.muted;icon:@image-url("mic.svg");hint:"Микрофон";title:root.narrow?"":root.muted?"Вкл.":"Микр.";clicked=>{root.action("mic","",0);}}
-                if root.stage==3:Button{berry:root.deaf;title:root.deaf?"Слушать":"Тишина";hint:"Отключить входящий звук";clicked=>{root.action("deaf","",0);}}
-                if root.stage==3 && !root.narrow:Button{title:root.video?(root.camera?"Камера выкл.":"Камера вкл."):"+ Друг";clicked=>{root.action(root.video?"camera":"invite","",0);}}
-                if root.stage==3:Button{green:!root.presenting;title:root.presenting?"Стоп":"Экран";enabled:!root.viewing;clicked=>{root.action(root.presenting?"stop":"screen","",0);}}
-                if root.stage==3 && !root.narrow:Button{icon:@image-url("gear.svg");hint:"Голос и видео";clicked=>{root.action("settings","",0);}}
-                if root.stage==3 && !root.narrow:Button{title:"Чат";clicked=>{root.action("chat","",0);}}
-                Button{berry:true;title:root.stage==2?"Отклонить":root.narrow?"Выйти":"Завершить";clicked=>{root.action("end","",0);}}
+                if root.stage==2:Button{green:true;title:root.video?Language.msg-answer_with_video:Language.msg-accept;clicked=>{root.action("answer","",0);}}
+                if root.stage==3:Button{berry:root.muted;icon:@image-url("mic.svg");hint:Language.msg-microphone;title:root.narrow?"":root.muted?Language.msg-on:Language.msg-mic;clicked=>{root.action("mic","",0);}}
+                if root.stage==3:Button{berry:root.deaf;title:root.deaf?Language.msg-listen:Language.msg-deafen;hint:Language.msg-mute_incoming_audio;clicked=>{root.action("deaf","",0);}}
+                if root.stage==3 && !root.narrow:Button{title:root.video?(root.camera?Language.msg-camera_off:Language.msg-camera_on):Language.msg-friend;clicked=>{root.action(root.video?"camera":"invite","",0);}}
+                if root.stage==3:Button{green:!root.presenting;title:root.presenting?Language.msg-stop:Language.msg-screen;enabled:!root.viewing;clicked=>{root.action(root.presenting?"stop":"screen","",0);}}
+                if root.stage==3 && !root.narrow:Button{icon:@image-url("gear.svg");hint:Language.msg-voice_and_video;clicked=>{root.action("settings","",0);}}
+                if root.stage==3 && !root.narrow:Button{title:Language.msg-chat;clicked=>{root.action("chat","",0);}}
+                Button{berry:true;title:root.stage==2?Language.msg-decline:root.narrow?Language.msg-leave:Language.msg-end_call;clicked=>{root.action("end","",0);}}
             }
         }
     }
@@ -112,16 +113,16 @@ export component Talk inherits Window{
         TouchArea{clicked=>{root.selected=-1;}}
         Rectangle{width:min(350px,root.width - 16px);height:196px;background:#fffefa;border-radius:10px;
             VerticalLayout{padding:15px;spacing:9px;
-                Label{text:"Громкость участника   "+round(root.volume)+"%";font-weight:600;}
+                Label{text:Language.msg-participant_volume+round(root.volume)+"%";font-weight:600;}
                 Slider{minimum:0;maximum:200;value<=>root.volume;changed(x)=>{root.action("volume",root.selection,round(x));}}
                 HorizontalLayout{spacing:8px;
-                    Button{title:"Заглушить";clicked=>{root.volume=0;root.action("volume",root.selection,0);}}
+                    Button{title:Language.msg-mute;clicked=>{root.volume=0;root.action("volume",root.selection,0);}}
                     Button{title:"100%";clicked=>{root.volume=100;root.action("volume",root.selection,100);}}
                 }
                 HorizontalLayout{spacing:6px;
-                    Button{title:"Профиль";clicked=>{root.action("profile",root.selection,0);root.selected=-1;}}
-                    Button{title:"Чат";clicked=>{root.action("chat",root.selection,0);root.selected=-1;}}
-                    Button{title:"Готово";green:true;clicked=>{root.selected=-1;}}
+                    Button{title:Language.msg-profile;clicked=>{root.action("profile",root.selection,0);root.selected=-1;}}
+                    Button{title:Language.msg-chat;clicked=>{root.action("chat",root.selection,0);root.selected=-1;}}
+                    Button{title:Language.msg-done;green:true;clicked=>{root.selected=-1;}}
                 }
             }
         }

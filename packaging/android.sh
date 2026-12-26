@@ -12,7 +12,7 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page
 cargo clippy --release --locked --target aarch64-linux-android --lib
 cargo build --release --locked --target aarch64-linux-android --lib
 lib="target/aarch64-linux-android/release/libpeertalk.so"
-for symbol in trust boot command pixels pcm view; do
+for symbol in trust language boot command pixels pcm view; do
     "$bin/llvm-readelf" --dyn-syms -W "$lib" | grep " Java_org_peertalk_App_$symbol$"
 done
 "$bin/llvm-readelf" -lW "$lib" | awk '$1=="LOAD"{n++; if($NF!="0x4000")exit 1} END{if(!n)exit 1}'

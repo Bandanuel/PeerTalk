@@ -61,7 +61,7 @@ pub fn set_startup(enable: bool) -> Result<()> {
                 &mut key,
                 null_mut()
             ) == 0,
-            "Нет доступа к автозапуску"
+            crate::i18n::t("startup_access_denied")
         );
         let status = if enable {
             RegSetValueExW(
@@ -76,7 +76,7 @@ pub fn set_startup(enable: bool) -> Result<()> {
             RegDeleteValueW(key, name.as_ptr())
         };
         RegCloseKey(key);
-        ensure!(status == 0, "Не удалось изменить автозапуск");
+        ensure!(status == 0, crate::i18n::t("cannot_change_startup_setting"));
     }
     Ok(())
 }

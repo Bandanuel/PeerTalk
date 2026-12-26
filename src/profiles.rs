@@ -8,33 +8,35 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MISSING: &str = "Профиль недоступен. Проверьте ключи и хранилище системы. Можно выбрать другой профиль или создать отдельный и восстановить ID из .ptbackup.";
+fn missing() -> &'static str {
+    crate::i18n::t("profile_unavailable_check_keys_and_system")
+}
 fn valid(tag: &str) -> bool {
     tag == "default" || valid_uid(tag)
 }
 fn directory(root: &Path, tag: &str) -> Result<PathBuf> {
-    ensure!(valid(tag), "Неверная ссылка профиля");
+    ensure!(valid(tag), crate::i18n::t("invalid_profile_reference"));
     let dir = root.join(tag);
     ensure!(
         dir.symlink_metadata()
             .is_ok_and(|m| m.is_dir() && !m.is_symlink())
             && dir.join("keys.dpapi").is_file(),
-        MISSING
+        missing()
     );
     Ok(dir)
 }
 pub fn active(root: &Path) -> Result<PathBuf> {
     let marker = root.join("current");
-    if marker.try_exists().context(MISSING)? {
-        return directory(root, &fs::read_to_string(marker).context(MISSING)?);
+    if marker.try_exists().context(missing())? {
+        return directory(root, &fs::read_to_string(marker).context(missing())?);
     }
     let dir = root.join("default");
-    if !dir.try_exists().context(MISSING)? && root.is_dir() {
+    if !dir.try_exists().context(missing())? && root.is_dir() {
         ensure!(
             !fs::read_dir(root)?
                 .flatten()
                 .any(|e| valid_uid(&e.file_name().to_string_lossy()) && e.path().is_dir()),
-            MISSING
+            missing()
         );
     }
     Ok(dir)
@@ -55,9 +57,9 @@ pub fn choices(root: &Path) -> Result<Vec<(String, String)>> {
         };
         let id = display(k.secret.public());
         let name = if tag == "default" {
-            "Первый профиль"
+            crate::i18n::t("first_profile")
         } else {
-            "Профиль"
+            crate::i18n::t("profile")
         };
         items.push((
             tag,
@@ -73,12 +75,12 @@ fn activate(root: &Path, tag: &str) -> Result<()> {
     f.write_all(tag.as_bytes())?;
     f.sync_all()?;
     drop(f);
-    fs::rename(tmp, root.join("current")).context("Не удалось переключить профиль")?;
+    fs::rename(tmp, root.join("current")).context(crate::i18n::t("cannot_switch_profile"))?;
     Ok(())
 }
 pub fn switch(root: &Path, tag: &str) -> Result<()> {
     let dir = directory(root, tag)?;
-    ensure!(dir.join("peertalk.db").is_file(), MISSING);
+    ensure!(dir.join("peertalk.db").is_file(), missing());
     // Check exclusive access and database/key pairing before committing the marker.
     let _db = Db::load(&dir)?;
     activate(root, tag)

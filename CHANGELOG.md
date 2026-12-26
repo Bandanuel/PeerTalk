@@ -1,0 +1,15 @@
+# Changes
+
+## 0.5.0-beta.1 · GitHub pre-release
+
+- English and Russian desktop and Android resources, locale detection, persisted selection and bilingual Windows setup. New demonstration screenshots.
+- Profile integrity checks and identity regression coverage. New-request rate limit, idempotent retries, and fewer redundant connection attempts while TCP chat is active.
+- Concurrent disk reservations, safer portable filenames, exact encrypted attachment length checks and explicit export warnings. Reuse chunk buffers and bound avatar caching.
+- Semantic version checks for signed updates. Stage Windows replacement before changing the installed executable. Android version code 500. Debian version 0.5.0~beta.1.
+- Upgrade serde_bencode to 0.2.5. Add dependency policy, SBOM generation, pinned workflow actions, distribution hashes, security documentation and device test plan.
+
+Protocol versions remain QUIC 3/2 and TCP/TLS 2. No destructive database migration. Public discovery and relay operation remain inconsistent. Windows Beta, Linux and Android Experimental. Published for testing only.
+
+## 0.4.1
+
+Local baseline for profile recovery, route retries, TCP-only chat state and cross-platform diagnostics. [Earlier verification plan](qa/VERIFY-0.4.1.md).

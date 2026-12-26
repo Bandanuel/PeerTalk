@@ -22,7 +22,7 @@ fn parse(key: &str) -> Result<(u32, u32)> {
             "CTRL" => MOD_CONTROL,
             "ALT" => MOD_ALT,
             "SHIFT" => MOD_SHIFT,
-            _ => bail!("Используйте Ctrl, Shift или Alt."),
+            _ => bail!(crate::i18n::t("use_ctrl_shift_or_alt")),
         }
     }
     let vk = if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() && mods != 0 {
@@ -34,11 +34,11 @@ fn parse(key: &str) -> Result<(u32, u32)> {
     {
         111 + i
     } else {
-        bail!("Укажите F1–F11 или букву с модификатором. Пример — Ctrl+M.")
+        bail!(crate::i18n::t("use_f1_f11_or_a_letter"))
     };
     ensure!(
         !(vk == 115 && mods == MOD_ALT),
-        "Alt+F4 используется Windows."
+        crate::i18n::t("windows_uses_alt_f4")
     );
     Ok((mods | MOD_NOREPEAT, vk))
 }
@@ -47,7 +47,10 @@ pub fn validate(o: &Options) -> Result<Map> {
     let mut v = Vec::new();
     for key in &o.keys {
         let item = parse(key)?;
-        ensure!(!v.contains(&item), "Сочетания не должны повторяться.");
+        ensure!(
+            !v.contains(&item),
+            crate::i18n::t("shortcuts_must_be_unique")
+        );
         v.push(item);
     }
     Ok(v)
@@ -81,7 +84,7 @@ impl Keys {
                                 && RegisterHotKey(null_mut(), 100 + i as i32, *mods, *vk) == 0
                             {
                                 let key = c.db().profile.audio.keys[i].clone();
-                                c.notice(format!("Сочетание {key} занято другой программой."));
+                                c.notice(tf!("another_app_uses_key", key));
                             }
                         }
                     } else if msg.message == WM_HOTKEY && (100..107).contains(&msg.wParam) {

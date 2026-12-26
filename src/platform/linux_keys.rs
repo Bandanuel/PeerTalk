@@ -9,7 +9,10 @@ use slint::winit_030::winit::{
 };
 use std::sync::atomic::Ordering::Relaxed;
 pub fn validate(o: &Options) -> Result<()> {
-    ensure!(!o.global, "Под Linux сочетания работают при активном окне.");
+    ensure!(
+        !o.global,
+        crate::i18n::t("linux_shortcuts_work_while_the_window")
+    );
     let mut keys = std::collections::HashSet::new();
     for s in &o.keys {
         let chord = s.to_uppercase();
@@ -24,9 +27,12 @@ pub fn validate(o: &Options) -> Result<()> {
                     || (!parts.is_empty()
                         && k.len() == 1
                         && k.as_bytes()[0].is_ascii_alphanumeric())),
-            "Укажите F1–F11 или букву с модификатором."
+            crate::i18n::t("use_f1_f11_or_a_letter_2")
         );
-        ensure!(keys.insert(chord), "Сочетания не должны повторяться.");
+        ensure!(
+            keys.insert(chord),
+            crate::i18n::t("shortcuts_must_be_unique")
+        );
     }
     Ok(())
 }

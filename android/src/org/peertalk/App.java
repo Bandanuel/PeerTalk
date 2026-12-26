@@ -14,7 +14,8 @@ import org.json.*;
 public final class App extends Application {
     static { System.loadLibrary("peertalk"); }
     static native void trust(App app);
-    static native String boot(App app, String path);
+    static native void language(boolean ru);
+    static native String boot(App app, String path, boolean ru);
     static native String command(String cmd);
     static native void pixels(byte[] rgba,int w,int h,int stride);
     static native void pcm(short[] data);
@@ -38,17 +39,18 @@ public final class App extends Application {
         try{
             JSONObject j=obj(pairs); j.put("cmd",cmd);
             return new JSONObject(command(j.toString()));
-        }catch(Exception e){return obj("error","Ошибка команды");}
+        }catch(Exception e){return obj("error",Strings.t("command_failed"));}
     }
     @Override public void onCreate(){
         super.onCreate();
+        Strings.ru=getSharedPreferences("ui",0).getBoolean("ru","ru".equals(java.util.Locale.getDefault().getLanguage()));
         NotificationManager nm=getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel("in","Сообщения и звонки",NotificationManager.IMPORTANCE_HIGH));
-        nm.createNotificationChannel(new NotificationChannel("talk","Активный разговор",NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel("in",Strings.t("messages_and_calls"),NotificationManager.IMPORTANCE_HIGH));
+        nm.createNotificationChannel(new NotificationChannel("talk",Strings.t("active_call"),NotificationManager.IMPORTANCE_LOW));
         worker.execute(()->{
             try{
                 trust(this);
-                JSONObject r=new JSONObject(boot(this,getNoBackupFilesDir().getAbsolutePath()));
+                JSONObject r=new JSONObject(boot(this,getNoBackupFilesDir().getAbsolutePath(),Strings.ru));
                 if(!failure(r).isEmpty()){error=failure(r);return;}
                 ready=true;
                 ConnectivityManager cm=getSystemService(ConnectivityManager.class);
@@ -58,7 +60,7 @@ public final class App extends Application {
                     @Override public void onAvailable(Network net){changed();}
                     @Override public void onLost(Network net){changed();}
                 });
-            }catch(Exception e){error="Не удалось запустить сеть или открыть профиль";}
+            }catch(Exception e){error=Strings.t("cannot_start_networking_or_open_profile");}
         });
     }
     public byte[] protect(byte[] input,boolean encrypt) throws Exception {

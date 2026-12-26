@@ -1,0 +1,759 @@
+my_profile	My profile	Мой профиль
+voice_and_video	Voice and video	Голос и видео
+backup	Backup	Резервная копия
+about	About	О программе
+hide_in_tray	Hide in tray	Свернуть в трей
+quit	Quit	Выход
+add_a_friend	Add a friend	Добавить друга
+create_group	Create group	Создать группу
+group_call	Group call	Общий звонок
+copy_my_id	Copy my ID	Скопировать мой ID
+verify_key	Verify key	Сверить ключ
+menu	Menu	Меню
+app	App	Приложение
+contacts	Contacts	Контакты
+settings	Settings	Настройки
+privacy	Privacy	Приватность
+search	Search	Поиск
+search_contacts	Search contacts	Поиск контактов
+my_id	My ID	Мой ID
+no_contacts_yet	No contacts yet	Пока нет контактов
+no_results	No results	Никого не нашли
+contact_requests_will_appear_here	Contact requests will appear here	Здесь появятся заявки в контакты
+try_another_name	Try another name	Попробуйте другое имя
+pin_unpin	Pin / unpin	Закрепить / открепить
+toggle_notifications	Toggle notifications	Уведомления вкл. / выкл.
+members	Members	Участники
+unblock	Unblock	Разблокировать
+block	Block	Заблокировать
+start_a_conversation	Start a conversation	Начните общение
+add_someone_by_id_or_send	Add someone by ID or send them\nyour own ID.	Добавьте собеседника по ID или отправьте ему\nсвой идентификатор.
+end_to_end_encryption	End-to-end encryption	Сквозное шифрование
+back_to_contacts	Back to contacts	К контактам
+find_message	Find message	Найти сообщение
+call	Call	Позвонить
+calls_are_available_when_the_contact	Calls are available when the contact is online	Звонок доступен, когда контакт в сети
+video_call	Video call	Видеозвонок
+video_calls_are_available_when_the	Video calls are available when the contact is online	Видеозвонок доступен, когда контакт в сети
+chat_available_calls_unavailable	Chat available, calls unavailable	Переписка доступна, звонок недоступен
+search_conversation	Search conversation	Найти в переписке
+contact_request	Contact request	Запрос в контакты
+contact_blocked	Contact blocked	Контакт заблокирован
+retrying_automatically_if_this_continues_exchange	 · Retrying automatically. If this continues, exchange invitations via My ID.	 · Повтор автоматически. Если связь не появится, обменяйтесь приглашениями через «Мой ID».
+verify_the_id_before_accepting	Verify the ID before accepting.	Сверьте ID с собеседником перед принятием запроса.
+messaging_disabled	Messaging disabled.	Обмен сообщениями отключён.
+join_group	Join group	Вступить в группу
+decline	Decline	Отклонить
+accept	Accept	Принять
+cancel_request	Cancel request	Отменить запрос
+try_again	Try again	Повторить попытку
+send_your_own_request	Send your own request	Отправить свой запрос
+verify_id	Verify ID	Сверить ID
+awaiting_approval_retry	Awaiting approval · Retry	Ждём подтверждения · Повторить
+no_messages_yet	No messages yet	Сообщений пока нет
+no_matches	No matches	Совпадений нет
+load_earlier_messages	Load earlier messages	Показать предыдущие
+play	▷   Play	▷   Воспроизвести
+save_as	Save as…	Сохранить как…
+reply	Reply	Ответить
+copy	Copy	Копировать
+edit	Edit	Изменить
+delete	Delete	Удалить
+new_messages	New messages ↓	К новым сообщениям ↓
+cancel	Cancel	Отменить
+attach_file	Attach file	Прикрепить файл
+message	Message…	Сообщение…
+type_a_message	Type a message…	Введите сообщение…
+m	m	м
+f	f	ф
+s	s	с
+h	h	ч
+i	i	я
+n	n	н
+record_voice	Record voice	Записать голос
+recording_voice	●   Recording voice	●   Идёт запись голоса
+cancel_2	Cancel	Отмена
+send	Send	Отправить
+chat_only	Chat only	Только переписка
+messages_will_stay_queued	Messages will stay queued	Сообщения останутся в очереди
+network	Network	Сеть
+call_2	Call	Разговор
+with_video	With video	С камерой
+end_call	End call	Завершить
+close	Close	Закрыть
+this_transfers_the_same_id_close	This transfers the same ID. Close PeerTalk on the previous device. Open this profile next time? PeerTalk will close. Your current profile and its history will stay on this computer.	Это перенос того же ID. Закройте PeerTalk на прежнем устройстве. Открыть профиль при следующем запуске? PeerTalk закроется. Текущий профиль и его история останутся на компьютере.
+restore_and_quit	Restore and quit	Восстановить и выйти
+recipient	Recipient · 	Получатель · 
+send_image	Send image	Отправить изображение
+check_connection	Check connection	Проверить связь
+check_connection_to_peer	Check connection to peer	Проверить соединение с собеседником
+reconnect	Reconnect	Повторить подключение
+copy_diagnostics	Copy diagnostics	Скопировать диагностику
+network_settings	Network settings	Настройки сети
+id_or_invitation	ID or invitation	ID или приглашение
+paste	Paste	Вставить
+full_contact_id_will_appear_here	Full contact ID will appear here	Здесь появится полный ID собеседника
+they_will_see_your_name_and	They will see your name and avatar when you send a request.	При отправке собеседник увидит ваше имя и аватар.
+send_request	Send request	Отправить запрос
+input_microphone	Input · microphone	Вход · микрофон
+stop_test	Stop test	Остановить проверку
+test_microphone_up_to_30_s	Test microphone · up to 30 s	Проверить микрофон · до 30 с
+you_will_hear_yourself_locally_use	You will hear yourself locally. Use headphones.	Проверка воспроизводит ваш голос локально. Наденьте наушники.
+microphone	Microphone	Микрофон
+voice_threshold	Voice threshold	Порог речи
+automatic_voice_threshold	Automatic voice threshold	Автоматический порог речи
+automatic_gain	Automatic gain	Автоматическое усиление
+noise_reduction_off	Noise reduction · off	Шумоподавление · выкл.
+noise_reduction_light	Noise reduction · light	Шумоподавление · лёгкое
+noise_reduction_normal	Noise reduction · normal	Шумоподавление · стандарт
+echo_cancellation_off	Echo cancellation · off	Эхоподавление · выкл.
+echo_cancellation_auto	Echo cancellation · auto	Эхоподавление · авто
+echo_cancellation_on	Echo cancellation · on	Эхоподавление · вкл.
+push_to_talk	Push to talk	Говорить при удержании клавиши
+economy_24_32_kbps	Economy · 24–32 kbps	Экономия · 24–32 кбит/с
+standard_40_48_kbps	Standard · 40–48 kbps	Стандарт · 40–48 кбит/с
+high_64_80_kbps	High · 64–80 kbps	Высокое · 64–80 кбит/с
+music_128_160_kbps	Music · 128–160 kbps	Музыка · 128–160 кбит/с
+music_disables_the_voice_threshold_automatic	Music disables the voice threshold, automatic gain and noise reduction. Use headphones.	Музыка отключает порог, автоусиление и очистку шума. Рекомендуются наушники.
+output_headphones_or_speakers	Output · headphones or speakers	Выход · наушники или динамики
+headphones	Headphones	Наушники
+notifications	Notifications	Уведомления
+ringtone	Ringtone	Звонок
+test_headphones	Test headphones	Проверить наушники
+shortcuts	Shortcuts	Горячие клавиши
+testing_and_opening_shortcuts_save_the	Testing and opening shortcuts save the audio settings.	Проверка и переход к клавишам сохраняют параметры звука.
+save	Save	Сохранить
+use_f1_f11_or_ctrl_alt	Use F1–F11 or Ctrl, Alt, Shift with a letter or number. Try Ctrl+Shift+M.	Используйте F1–F11 или Ctrl, Alt, Shift с буквой или цифрой. Пример — Ctrl+Shift+M.
+also_active_outside_peertalk	Also active outside PeerTalk	Действуют и вне PeerTalk
+incoming_audio	Incoming audio	Входящий звук
+hold_to_talk	Hold to talk	Удерживать для речи
+show_window	Show window	Показать окно
+stop_sharing	Stop sharing	Остановить показ
+group_name	Group name	Название группы
+g	G	Г
+choose_photo	Choose photo	Выбрать фото
+up_to_8_people_including_you	Up to 8 people including you. Everyone needs to add each other as contacts for full connectivity.	До 8 человек вместе с вами. Для полной связи все участники должны добавить друг друга в контакты.
+no_friends_available	No friends available.	Нет доступных друзей.
+create	Create	Создать
+invite	Invite	Пригласить
+invite_friends	Invite friends	Пригласить друзей
+leave_group	Leave group	Выйти из группы
+unpin	Unpin	Открепить
+pin	Pin	Закрепить
+enable_alerts	Enable alerts	Вкл. уведомления
+mute_alerts	Mute alerts	Без уведомлений
+keep_history_after_delivery	Keep history after delivery	Сохранять историю после доставки
+message_and_call_sounds	Message and call sounds	Звуки сообщений и звонков
+show_notifications	Show notifications	Показывать уведомления
+close_to_tray	Close to tray	При закрытии сворачивать в трей
+start_at_login	Start at sign-in	Запускать при входе в систему
+discover_devices_on_this_network	Discover devices on this network	Обнаружение устройств в локальной сети
+local_network_only	Local network only	Только локальная сеть
+direct_connections_only	Direct connections only	Только прямое соединение
+distributed_search_dht	Distributed search (DHT)	Распределённый поиск DHT
+relay_off_public_addresses_may_be	Relay off. Public addresses may be published for discovery. Strict NAT may prevent direct connections.	Relay выключен. Публичные адреса могут публиковаться для поиска. При строгом NAT прямой путь может быть недоступен.
+custom_relay_https	Custom relay · https://…	Свой relay · https://…
+custom_pkarr_discovery_https_pkarr	Custom Pkarr discovery · https://…/pkarr	Свой Pkarr discovery · https://…/pkarr
+messages_stay_queued_until_delivered_restart	Messages stay queued until delivered. Restart to apply network and history changes.	Очередь хранится до доставки. Сеть и история изменятся после перезапуска.
+current	Current · 	Сейчас · 
+a_new_profile_starts_with_a	A new profile starts with a separate ID and no chats. Your existing data stays on this device.	Новый профиль получит отдельный ID и пустой список чатов. Прежние данные останутся на устройстве.
+create_separate_profile	Create separate profile	Создать отдельный профиль
+select_a_saved_profile_for_next	Select a saved profile for next launch. PeerTalk will close.	Выберите сохранённый профиль для следующего запуска. PeerTalk закроется.
+online	Online	В сети
+do_not_disturb	Do not disturb	Не беспокоить
+offline_disconnect	Offline · disconnect	Не в сети · отключить связь
+reset	Reset	Сбросить
+display_name	Display name	Отображаемое имя
+save_profile	Save profile	Сохранить профиль
+export_and_import_profile	Export and import profile	Экспорт и импорт профиля
+a_backup_contains_your_key_name	A backup contains your key, name and avatar. Import restores the same ID. Use it on one device. Your existing profile stays on this computer.	В копию входят ключ, имя и аватар. Импорт восстановит тот же ID. Используйте его на одном устройстве. Старый профиль сохранится на компьютере.
+password_at_least_12_characters	Password · at least 12 characters	Пароль · не менее 12 символов
+keep_your_password_somewhere_safe_peertalk	Keep your password somewhere safe. PeerTalk cannot recover it.	Сохраните пароль отдельно. Восстановить его через PeerTalk невозможно.
+save_backup	Save backup	Сохранить копию
+import	Import	Импортировать
+your_id	Your ID	Ваш идентификатор
+copy_contact_id	Copy contact ID	Скопировать ID контакта
+profiles	Profiles	Профили
+copy_invitation	Copy invitation	Скопировать приглашение
+this_invitation_contains_ip_addresses_and	This invitation contains IP addresses and ports. Valid for 1 hour. Send it only to your contact.	Приглашение содержит IP-адреса и порты. Действует 1 час. Передавайте его только собеседнику.
+profile_name	Profile name · 	Имя в профиле · 
+local_name	Local name	Локальное имя
+key_fingerprint	Key fingerprint	Отпечаток ключа
+compare_fingerprints_through_another_channel_before	Compare fingerprints through another channel before sharing private data.	Сравните отпечатки по другому каналу связи, прежде чем обмениваться личными данными.
+i_verified_the_fingerprint	I verified the fingerprint	Я сверил отпечаток
+remove_contact	Remove contact	Удалить контакт
+clear_chat	Clear chat	Очистить чат
+verify_update_file	Verify update file	Проверить файл обновления
+messages_and_calls_use_an_encrypted	Messages and calls use an encrypted connection between devices. Both apps must be open for delivery.	Переписка и звонки идут через зашифрованное соединение между устройствами. Для доставки оба приложения должны быть открыты.
+direct_connections_reveal_your_ip_to	Direct connections reveal your IP to your contact. Discovery services and relays see network metadata. Local discovery publishes your ID on your network.	При прямой связи собеседнику виден ваш IP. Службы поиска и ретрансляторы видят сетевые метаданные. Локальный поиск публикует ID в вашей сети.
+copy_text	Copy text	Скопировать текст
+retry_sending	Retry sending	Отправить повторно
+cancel_transfer	Cancel transfer	Отменить передачу
+delete_for_both	Delete for both	Удалить у обоих
+drop_file_to_send	Drop file to send	Отпустите файл для отправки
+peertalk_call	PeerTalk · Call	PeerTalk · Разговор
+sharing	● Sharing	● Идёт показ
+connection	Connection	Связь
+minimize	Minimize	Свернуть
+restore	Restore	Вернуться
+full_screen	Full screen	На весь экран
+480p_12_fps	480p · 12 fps	480p · 12 кадров/с
+720p_15_fps	720p · 15 fps	720p · 15 кадров/с
+720p_30_fps	720p · 30 fps	720p · 30 кадров/с
+system_audio_mix	All system playback audio	Весь воспроизводимый звук системы
+others_may_hear_notifications_and_voices	Others may hear notifications and voices from the call.	Могут быть слышны уведомления и голоса собеседников.
+change	Change	Сменить
+preview	Preview	Предпросмотр
+share	Share	Показать
+volume	Volume · 	Громкость · 
+unmute	Unmute	Включить звук
+mute	Mute	Заглушить
+reset_to_100	Reset to 100%	Сбросить до 100%
+profile	Profile	Профиль
+message_2	Message	Написать
+chat	Chat	Чат
+audio	Audio	Звук
+camera_off	Camera off	Камера выкл.
+camera_on	Camera on	Камера вкл.
+answer_with_video	Answer with video	Ответить с камерой
+on	On	Вкл.
+mic	Mic	Микр.
+listen	Listen	Слушать
+deafen	Deafen	Тишина
+mute_incoming_audio	Mute incoming audio	Отключить входящий звук
+friend	+ Friend	+ Друг
+stop	Stop	Стоп
+screen	Screen	Экран
+leave	Leave	Выйти
+participant_volume	Participant volume   	Громкость участника   
+done	Done	Готово
+command_failed	Command failed	Ошибка команды
+messages_and_calls	Messages and calls	Сообщения и звонки
+active_call	Active call	Активный разговор
+cannot_start_networking_or_open_profile	Cannot start networking or open profile	Не удалось запустить сеть или открыть профиль
+sharing_screen_during_call	Sharing screen during call	Передаётся экран и идёт разговор
+voice_call_in_progress	Voice call in progress	Идёт голосовой разговор
+screen_sharing_denied	Screen sharing denied	Система не разрешила показ
+microphone_muted_after_audio_focus_changed	Microphone muted after audio focus changed	Микрофон выключен при смене аудиофокуса
+microphone_permission_and_audio_focus_required	Microphone permission and audio focus required	Нужны разрешение микрофона и аудиофокус
+app_audio_capture_unavailable	App audio capture unavailable	Захват звука приложений недоступен
+message_3	Message	Сообщение
+peertalk_opening_profile	PeerTalk · Opening profile…	PeerTalk · Открываем профиль…
+choose_add_a_friend_and_paste	Choose Add a friend and paste their ID or invitation.	Начните с «Добавить друга» и вставьте ID друга или приглашение.
+contact_request_2	Contact request	Запрос на добавление
+group_invitation	Group invitation	Приглашение в группу
+blocked	Blocked	Заблокирован
+awaiting_approval	Awaiting approval	Ожидание подтверждения
+chats	‹ Chats	‹ Чаты
+connection_diagnostics	Connection diagnostics	Диагностика связи
+join	Join	Вступить
+incoming_call	Incoming call · 	Входящий звонок · 
+calling	Calling · 	Вызов · 
+in_call	In call · 	В разговоре · 
+unmute_mic	Unmute mic	Вкл. микр.
+mute_mic	Mute mic	Выкл. микр.
+id_copied	ID copied	ID скопирован
+id_unavailable	ID unavailable	ID недоступен
+contact_id	Contact ID	ID контакта
+refresh	Refresh	Обновить
+you_will_get_a_new_id	You will get a new ID and an empty chat list. History and contacts stay in the old profile. Switch back under Profiles.	Появится новый ID и пустой список чатов. История и контакты сохранятся в прежнем профиле. Вернуться можно через «Профили».
+the_selected_profile_will_open_after	The selected profile will open after restart. Your current history will be kept.	После перезапуска откроется выбранный профиль. Текущая история сохранится.
+select	Select	Выбрать
+profile_selected_reopen_peertalk	Profile selected. Reopen PeerTalk.	Профиль выбран. Откройте PeerTalk снова.
+full_id_or_pti2_invitation	Full ID or PTI2 invitation…	Полный ID или приглашение PTI2…
+paste_your_friend_s_id	Paste your friend’s ID	Вставьте ID друга
+add	Add	Добавить
+name	Name	Название
+new_group	New group	Новая группа
+name_2	Name	Имя
+economy	Economy	Экономия
+standard	Standard	Стандарт
+high	High	Высокое
+music	Music	Музыка
+echo_off	Echo · off	Эхо · выкл.
+echo_auto	Echo · auto	Эхо · авто
+echo_on	Echo · on	Эхо · вкл.
+noise_off	Noise · off	Шум · выкл.
+noise_light	Noise · light	Шум · лёгкое
+noise_normal	Noise · normal	Шум · стандарт
+auto_gain	Auto gain	Автоусиление
+check_network	Check network	Проверить сеть
+restore_backup	Restore backup	Восстановить из копии
+profile_and_voice	Profile and voice	Профиль и голос
+cannot_call_check_the_recipient	Cannot call. Check the recipient.	Звонок недоступен. Проверьте адресата.
+microphone_permission_required_for_calls	Microphone permission required for calls	Для звонка нужен доступ к микрофону
+the_system_prevented_call_startup	The system prevented call startup	Система не разрешила запуск звонка
+cannot_change_screen_sharing	Cannot change screen sharing	Не удалось изменить показ экрана
+allow_bluetooth	Allow Bluetooth	Разрешить Bluetooth
+phone	Phone	Телефон
+speaker	Speaker	Динамик
+device_unavailable	Device unavailable	Устройство недоступно
+check_bluetooth_permission	Check Bluetooth permission	Проверьте доступ к Bluetooth
+phone_or_headset	Phone or headset	Телефон или гарнитура
+devices_and_volume	Devices and volume	Устройства и громкость
+share_permitted_app_audio	Share permitted app audio	Передавать разрешённый звук приложений
+share_with_call_participants	Share with call participants	Показ участникам звонка
+hide_personal_information_and_notifications_before	Hide personal information and notifications before sharing.	Скройте личные данные и уведомления до начала показа.
+choose_screen	Choose screen	Выбрать экран
+screen_sharing_unavailable	Screen sharing unavailable	Показ экрана недоступен
+password_at_least_12_characters_2	Password · at least 12 characters	Пароль · минимум 12 символов
+protect_profile	Protect profile	Защитить профиль
+restore_profile	Restore profile	Восстановить профиль
+this_transfers_your_id_name_and	This transfers your ID, name and avatar. Create a separate profile for a new ID. Close PeerTalk on the previous device before restoring. Use each ID on only one device.	Это перенос того же ID, имени и аватара. Для нового ID создайте отдельный профиль. Перед восстановлением закройте PeerTalk на предыдущем устройстве. Используйте ID только на одном устройстве.
+export	Export	Экспорт
+restore_2	Restore	Восстановить
+encrypted_profile_saved	Encrypted profile saved	Зашифрованный профиль сохранён
+check_file_and_password	Check file and password	Проверьте файл и пароль
+headphone	headphone	наушник
+headset	headset	гарнитур
+system_default	System default	Как в системе
+settings_saved	Settings saved	Настройки сохранены
+select_friends	Select friends	Выберите друзей
+up_to_8_per_group	Up to 8 per group	В группе до 8 человек
+up_to_8_people	Up to 8 people	До 8 человек
+close_the_dialog_and_try_again	Close the dialog and try again	Закройте диалог и повторите действие
+no_contact	No contact	Нет контакта
+no_video_call	No video call	Нет видеозвонка
+call_ended	Call ended	Звонок завершён
+no_windows_available	No windows available	Нет доступных окон
+choose_source	Choose source	Выберите источник
+open_the_preview_first	Open the preview first.	Сначала откройте предпросмотр.
+command_unavailable	Command unavailable	Команда недоступна
+contact	Contact · {}	Собеседник · {}
+you	 · You	 · Вы
+reconnecting	Reconnecting…	Восстановление…
+waiting	Waiting…	Ожидание…
+mic_muted	Mic muted	Микр. выкл.
+speaking	Speaking	Говорит
+push_to_talk_2	Push to talk	Нажмите для речи
+connected	Connected	На связи
+muted	 · Muted	 · Без звука
+incoming_call_2	Incoming call	Входящий звонок
+participants	participants	участника
+participants_2	participants	участников
+message_deleted	Message deleted	Сообщение удалено
+voice_message	Voice message	Голосовое сообщение
+file	File · {}	Файл · {}
+message_or_file_size_limit	Message or file size limit	Предел размера сообщения или файла
+invalid_file_name	Invalid file name	Недопустимое имя файла
+invalid_audio	Invalid audio	Неверное аудио
+unnamed_file	Unnamed file	Файл без имени
+invalid_deletion_format	Invalid deletion format	Неверный формат удаления
+empty_message	Empty message	Пустое сообщение
+cannot_edit_attachment	Cannot edit attachment	Нельзя менять вложение
+this_profile_is_already_open_check	This profile is already open. Check the PeerTalk tray icon.	Этот профиль уже открыт. Проверьте значок PeerTalk в трее.
+empty_database_restore_your_original_data	Empty database. Restore your original data or choose another profile.	База данных пуста. Восстановите исходные данные или выберите другой профиль.
+cannot_open_profile_database	Cannot open profile database	Не удалось открыть базу профиля
+damaged_profile_database_restore_a_backup	Damaged profile database. Restore a backup into a separate profile.	База профиля повреждена. Восстановите резервную копию в отдельном профиле.
+name_must_be_1_40_characters	Name must be 1–40 characters	Имя должно содержать от 1 до 40 символов
+contact_limit_reached	Contact limit reached	Достигнут лимит контактов
+this_is_your_own_id	This is your own ID	Это ваш ID
+full_contact_id_required	Full contact ID required	Нужен полный ID контакта
+contact_unavailable	Contact unavailable	Контакт недоступен
+unblock_this_contact_first	Unblock this contact first	Сначала разблокируйте контакт
+accept_request	Accept request · {}	Подтвердить запрос · {}
+refresh_route	Refresh route · {}	Обновить маршрут · {}
+request_queued	Request queued	Запрос в очереди
+contact_already_added	Contact already added	Контакт уже добавлен
+signed_invitation	Signed invitation · {}	Подписанное приглашение · {}
+unblock_this_contact_first_2	Unblock this contact first.	Сначала разблокируйте контакт.
+contact_already_added_open_the_chat	Contact already added. Open the chat or paste a new invitation.	Контакт уже добавлен. Откройте его или вставьте свежее приглашение.
+invalid_attachment_reference	Invalid attachment reference	Некорректная ссылка на вложение
+invalid_message	Invalid message	Неверное сообщение
+join_the_group	Join the group	Вступите в группу
+wait_for_your_friends_to_join	Wait for your friends to join.	Дождитесь вступления друзей в группу.
+add_this_person_to_your_contacts	Add this person to your contacts first	Сначала добавьте собеседника в контакты
+cannot_edit_a_file	Cannot edit a file	Нельзя изменить файл
+queue_full	Queue full	Очередь заполнена
+database_limit_reached	Database limit reached	База достигла лимита
+attachment_limit_exceeded	Attachment limit exceeded	Превышен предел вложения
+insufficient_free_space	Insufficient free space	Недостаточно свободного места
+1_gb_storage_limit_free_up	1 GB storage limit. Free up space and try again.	Лимит хранилища 1 ГБ. Освободите место и повторите отправку.
+attachment_already_deleted	Attachment already deleted.	Вложение уже удалено.
+transfer_already_complete	Transfer already complete.	Передача уже завершена.
+cannot_cancel_transfer	Cannot cancel transfer.	Не удалось отменить передачу.
+attachment_unavailable	Attachment unavailable	Вложение недоступно
+invalid_attachment_size	Invalid attachment size	Неверный размер вложения
+file_already_prepared	File already prepared	Файл уже подготовлен
+attachment_is_not_ready_yet	Attachment is not ready yet	Вложение ещё не готово
+file_already_added	File already added	Файл уже добавлен
+use_ctrl_shift_or_alt	Use Ctrl, Shift or Alt.	Используйте Ctrl, Shift или Alt.
+use_f1_f11_or_a_letter	Use F1–F11 or a letter with a modifier, e.g. Ctrl+M.	Укажите F1–F11 или букву с модификатором. Пример — Ctrl+M.
+windows_uses_alt_f4	Windows uses Alt+F4.	Alt+F4 используется Windows.
+shortcuts_must_be_unique	Shortcuts must be unique.	Сочетания не должны повторяться.
+another_app_uses_key	Another app uses {key}.	Сочетание {key} занято другой программой.
+open_peertalk	Open PeerTalk	Открыть PeerTalk
+id_must	ID must	ID должен
+cannot_perform_this_action_check_file	Cannot perform this action. Check file and device access and try again.	Не удалось выполнить действие. Проверьте доступ к файлам и устройствам, затем повторите попытку.
+invalid_package_version	Invalid package version	Неверная версия пакета
+place_the_release_sig_file_next	Place the release .sig file next to the update.	Положите рядом с файлом его подпись .sig из релиза.
+damaged_signature	Damaged signature.	Повреждена подпись.
+invalid_signature	Invalid signature.	Неверная подпись.
+invalid_signature_do_not_run_this	Invalid signature. Do not run this file.	Подпись недействительна. Не запускайте этот файл.
+check_the_file_name_and_version	Check the file name and version.	Проверьте имя и версию файла.
+this_update_is_older_than_the	This update is older than the installed version.	Обновление старее установленной версии.
+package_too_large	Package too large.	Слишком большой пакет.
+file_changed_do_not_run_it	File changed. Do not run it.	Файл был изменён. Не запускайте его.
+signature_and_contents_verified_peertalk	Signature and contents verified · PeerTalk {}	Подпись и содержимое проверены · PeerTalk {}
+clipboard_busy_try_copying_again	Clipboard busy. Try copying again.	Буфер обмена занят. Попробуйте скопировать ещё раз.
+specify_a_profile_folder_after_profile	Specify a profile folder after --profile	Укажите папку профилей после --profile
+launch_path	Launch path	Путь запуска
+peertalk_profiles	PeerTalk · Profiles	PeerTalk · Профили
+switch_to_a_saved_profile_or	Switch to a saved profile or create an empty one and import a .ptbackup file. Your existing data stays intact. Reopen PeerTalk after selecting a profile.	Можно вернуться к другому профилю или создать новый с пустыми чатами и затем импортировать .ptbackup. Старые данные сохранятся. После выбора запустите PeerTalk снова.
+clipboard_busy_try_pasting_again	Clipboard busy. Try pasting again.	Буфер обмена занят. Повторите вставку.
+resize_the_image_to_4096_4096	Resize the image to 4096 × 4096 or send it as a file.	Уменьшите изображение до 4096 × 4096 или отправьте его файлом.
+image_over_32_mb_reduce_the	Image over 32 MB. Reduce the size and paste again.	Изображение больше 32 МБ. Уменьшите его и повторите вставку.
+clipboard_image	Clipboard image	Изображение из буфера
+sending_p	Sending · {p}%	Отправка · {p}%
+incoming_request	Incoming request	Входящий запрос
+no_active_chat	No active chat	Нет активного чата
+network_error	Network error	Ошибка сети
+network_offline	Network offline	Сеть не запущена
+starting_network	Starting network…	Запуск сети…
+local_mode	Local mode	Локальный режим
+network_running	Network running	Сеть запущена
+offline	Offline	Не в сети
+awaiting_reply	Awaiting reply	Ожидаем ответа
+awaiting_approval_2	Awaiting approval	Ждём подтверждения
+request_cancelled	Request cancelled	Запрос отменён
+you_declined_the_request	You declined the request	Вы отклонили запрос
+request_declined	Request declined	Запрос отклонён
+typing	Typing…	Печатает…
+key_verified	 · key verified	 · ключ сверен
+group_of	Group · {} of {}	Группа · {} из {}
+invited_by	Invited by {}	Приглашает {}
+group_quic	Group · QUIC	Группа · QUIC
+group_waiting_for_connection	Group · waiting for connection	Группа · ожидание связи
+left	left	вышел
+you_2	you	вы
+not_a_contact	not a contact	нет в контактах
+invited	invited	приглашён
+online_2	online	в сети
+offline_2	offline	нет связи
+quiet	Quiet · {}	Тихо · {}
+today	Today	Сегодня
+edited	 · edited	 · изм.
+queued	 · Queued	 · В очереди
+delivered	 · Delivered	 · Доставлено
+read	 · Read	 · Прочитано
+1_kb	  ·  {:.1} KiB	  ·  {:.1} КиБ
+calling_2	Calling…	Вызов…
+incoming_video_call	Incoming video call	Входящий видеозвонок
+video_call_2	Video call	Видеосвязь
+finish_recording_before_switching_chats	Finish recording before switching chats	Завершите запись перед сменой чата
+confirm	Confirm	Подтверждение
+message_no_longer_available	Message no longer available	Сообщение больше недоступно
+text_copied	Text copied	Текст скопирован
+sending_stopped_the_recipient_may_already	Sending stopped. The recipient may already have a copy.	Отправка остановлена. Уже полученная копия может остаться у собеседника.
+will_retry_when_connected	Will retry when connected	Повторяем отправку при подключении
+reply_quote	Reply · {quote}	Ответ · {quote}
+editing_message	Editing message	Редактирование сообщения
+delete_for_both_at_next_delivery	Delete for both at next delivery? Saved copies and quotes will remain.	Удалить сообщение у обоих при следующей доставке? Сохранённые копии и цитаты останутся.
+recording_too_long	Recording too long	Слишком длинная запись
+potentially_unsafe_attachment_check_it_before	Potentially unsafe attachment. Check it before opening. Added .download for protection.	Потенциально опасное вложение. Проверьте файл перед открытием. Расширение .download добавлено для защиты.
+choose_a_new_file_name_for	Choose a new file name for safety	Для безопасности выберите новое имя файла
+file_saved	File saved	Файл сохранён
+action_unavailable	Action unavailable	Действие недоступно
+preparing_attachment	Preparing attachment…	Подготовка вложения…
+group_members	Group members	Участники группы
+you_will_stop_receiving_messages_you	You will stop receiving messages. You cannot rejoin using the old invitation. Others will keep their local copies.	Новые сообщения больше не поступят. Вернуться по прежнему приглашению нельзя. Локальные копии у других участников сохранятся.
+try_again_2	Try again.	Повторите действие.
+select_the_original_chat_and_try	Select the original chat and try again.	Выберите исходный чат и повторите действие.
+end_the_call_or_recording_first	End the call or recording first.	Сначала завершите звонок или запись.
+no_file	No file	Нет файла
+maximum_32_mib	Maximum 32 MiB	Максимум 32 МиБ
+finish_recording_before_deleting	Finish recording before deleting.	Завершите запись перед удалением.
+action_unavailable_2	Action unavailable.	Действие недоступно.
+invitation_copied_valid_for_one_hour	Invitation copied. Valid for one hour.	Приглашение скопировано. Действует один час.
+remove_contact_your_history_stays_on	Remove contact? Your history stays on this computer. You will need approval again to chat.	Убрать контакт из списка? История останется на этом компьютере. Для общения понадобится новое согласие.
+checking_signature	Checking signature…	Проверяем подпись…
+network_status	Network status	Состояние сети
+diagnostics_copied	Diagnostics copied	Диагностика скопирована
+checking_connection	Checking connection…	Проверяем соединение…
+transfer_complete	Transfer complete.	Передача завершена.
+sending_stopped	Sending stopped.	Отправка остановлена.
+paste_the_image_again	Paste the image again.	Вставьте изображение заново.
+screenshot_png	Screenshot-{}.png	Снимок-{}.png
+finish_recording_before_adding_a_contact	Finish recording before adding a contact.	Завершите запись перед добавлением собеседника.
+contact_already_added_checking_connection	Contact already added. Checking connection.	Контакт уже добавлен. Проверяем связь.
+id_copied_to_clipboard	ID copied to clipboard	ID скопирован в буфер обмена
+profiles_on_this_device	Profiles on this device	Профили на этом устройстве
+this_creates_a_new_id_and	This creates a new ID and an empty chat list. Old contacts and history stay here. Switch back via My ID → Profiles. Reopen PeerTalk after it closes.	Появится новый ID и пустой список чатов. Старые контакты и история сохранятся. Для возврата откройте «Мой ID → Профили». После выхода запустите PeerTalk снова.
+images	Images	Изображения
+photo_must_be_12_mb_or	Photo must be 12 MB or smaller	Фото не должно превышать 12 МБ
+cannot_read_photo_choose_a_png	Cannot read photo. Choose a PNG or JPEG image.	Не удалось прочитать фотографию. Выберите изображение PNG или JPEG.
+contact_details	Contact details	Карточка контакта
+local_name_must_be_40_characters	Local name must be 40 characters or fewer.	Локальное имя должно содержать до 40 символов.
+block_this_person_and_disconnect	Block this person and disconnect?	Заблокировать собеседника и прервать соединение?
+clear_this_chat_on_your_computer	Clear this chat on your computer? This also removes attachments and queued messages. Your contact keeps their copy.	Очистить этот чат на вашем компьютере? Удалятся также вложения и очередь отправки. У собеседника копия останется.
+profile_backup	Profile backup	Копия профиля
+use_at_least_12_characters_for	Use at least 12 characters for a backup.	Для копии нужно не менее 12 символов.
+encrypting_backup	Encrypting backup…	Шифруем копию…
+choose_a_new_file_name	Choose a new file name.	Выберите новое имя файла.
+cannot_write_backup_check_free_space	Cannot write backup. Check free space.	Не удалось записать копию. Проверьте свободное место.
+encrypted_backup_saved	Encrypted backup saved	Зашифрованная копия сохранена
+enter_the_backup_password_at_least	Enter the backup password (at least 12 characters).	Введите пароль копии, не менее 12 символов.
+verifying_backup	Verifying backup…	Проверяем копию…
+invalid_profile_size	Invalid profile size.	Неверный размер профиля.
+invalid_profile_format	Invalid profile format.	Неверный формат профиля.
+reopen_the_backup	Reopen the backup.	Откройте резервную копию заново.
+enable_local_network_discovery	Enable local network discovery	Включите обнаружение в локальной сети
+enter_a_full_https_address_without	Enter a full HTTPS address without spaces or a password, or leave blank.	Укажите полный адрес HTTPS без пробелов и пароля или оставьте поле пустым.
+settings_saved_restart_peertalk_to_apply	Settings saved. Restart PeerTalk to apply.	Настройки сохранены. Перезапустите PeerTalk для применения.
+missing_file_name	Missing file name	Нет имени файла
+maximum_attachment_size_is_32_mb	Maximum attachment size is 32 MB	Максимальный размер вложения — 32 МБ
+message_exceeds_8192_bytes	Message exceeds 8192 bytes	Сообщение длиннее 8192 байт
+message_not_found	Message not found	Сообщение не найдено
+already_deleted	Already deleted	Уже удалено
+no_test_profile	No test profile.	Нет тестового профиля.
+already_open	already open	уже открыт
+send_file	Send file	Отправить файл
+send_to_this_chat	Send “{}” to this chat?	Передать файл «{}» в этот чат?
+peertalk_could_not_start_n	PeerTalk could not start.\n{}	Не удалось запустить PeerTalk.\n{}
+device_unavailable_check_voice_settings	Device unavailable. Check voice settings.	Устройство недоступно. Проверьте настройки голоса.
+microphone_unresponsive	Microphone unresponsive	Микрофон не отвечает
+input_format	Input format	Формат входа
+output_format	Output format	Формат выхода
+opus_error	Opus error	Ошибка Opus
+audio_compression_error	Audio compression error	Ошибка сжатия звука
+decoder	Decoder	Декодер
+microphone_busy	Microphone busy.	Микрофон занят.
+cannot_open_microphone_or_speaker_check	Cannot open microphone or speaker. Check permission and audio device.	Не удалось открыть микрофон или динамик. Проверьте разрешения и устройство звука.
+microphone_or_headphones_unavailable_check_voice	Microphone or headphones unavailable. Check Voice and video. Retrying automatically.	Нет микрофона или наушников. Проверьте «Голос и видео». Переподключение автоматически.
+system_audio_unavailable_screen_sharing_continues	System audio unavailable. Screen sharing continues.	Системный звук недоступен. Показ продолжается.
+system_audio_device_disconnected	System audio device disconnected.	Устройство системного звука отключилось.
+contact_2	Contact	Собеседник
+call_already_ended	Call already ended	Звонок уже завершён
+unknown_action	Unknown action	Неизвестное действие
+group	Group · {}	Группа · {}
+me	Me	Я
+request_already_changed	Request already changed.	Запрос уже изменился.
+contact_already_changed	Contact already changed.	Контакт уже изменился.
+relay_requires_https	Relay requires HTTPS	Relay требует HTTPS
+invalid_relay_address	Invalid relay address	Неверный адрес relay
+discovery_requires_https	Discovery requires HTTPS	Discovery требует HTTPS
+invalid_pkarr_address	Invalid Pkarr address	Неверный адрес Pkarr
+relay_connected	Relay connected	Relay подключён
+relay_denied_access	Relay denied access	Relay отказал в доступе
+incompatible_relay_version	Incompatible relay version	Несовместимая версия relay
+relay_connection_failed	Relay connection failed	Ошибка связи с relay
+relay_connection_taking_longer	Relay connection taking longer…	Долгое подключение к relay…
+looking_for_relay	Looking for relay…	Поиск ретранслятора…
+direct_mode_enabled	Direct mode enabled	Включён прямой режим
+cannot_open_network_port	Cannot open network port	Не удалось открыть сетевой порт
+local_network	Local network	Локальная сеть
+packet_too_long	Packet too long	Слишком длинный пакет
+packet_size	Packet size	Размер пакета
+invalid_profile	Invalid profile	Неверный профиль
+protocol_version_unavailable	Protocol version unavailable	Версия протокола недоступна
+no_acknowledgement	No acknowledgement	Нет подтверждения
+group_membership_changed	Group membership changed	Состав группы изменился
+no_status_acknowledgement	No status acknowledgement	Нет подтверждения статуса
+no_group_acknowledgement	No group acknowledgement	Нет подтверждения группы
+cancelled	Cancelled	Отменено
+no_attachment	No attachment	Нет вложения
+member_left_the_group	Member left the group	Участник вышел из группы
+group_access_denied	Group access denied	Нет доступа к группе
+new_message	New message	Новое сообщение
+request_limit	Request limit	Лимит запросов
+invalid_recipient	Invalid recipient	Неверный получатель
+disconnected	Disconnected	Нет связи
+protocol_3_required	Protocol 3 required	Нужен протокол 3
+invalid_id	Invalid ID	Неверный ID
+android_key_unavailable_check_that_the	Android key unavailable. Check that the device is unlocked.	Ключ Android недоступен. Проверьте разблокировку устройства.
+already_initialized	Already initialized	Повторная инициализация
+network_unavailable	Network unavailable	Сеть недоступна
+already_running	Already running	Уже запущено
+storage_unavailable	Storage unavailable	Хранилище недоступно
+end_the_call_first	End the call first	Сначала завершите звонок
+profile_not_open_yet	Profile not open yet	Профиль ещё не открыт
+check_message_length	Check message length	Проверьте длину сообщения
+check_name	Check name	Проверьте имя
+no_call	No call	Нет звонка
+password	Password	Пароль
+backup_2	Backup	Копия
+profile_format	Profile format	Формат профиля
+unknown_command	Unknown command	Неизвестная команда
+operation_unavailable	Operation unavailable	Операция недоступна
+command_size	Command size	Размер команды
+program_path	Program path	Путь к программе
+startup_path	Startup path	Путь автозапуска
+screen_or_window_system_picker	Screen or window · system picker	Экран или окно · выбрать в системе
+sharing_ended	Sharing ended	Показ завершён
+portal_closed	Portal closed	Портал закрыт
+portal_frame_size	Portal frame size	Размер кадра портала
+unexpected_portal_data	Unexpected portal data	Лишние данные портала
+linux_shortcuts_work_while_the_window	Linux shortcuts work while the window is focused.	Под Linux сочетания работают при активном окне.
+use_f1_f11_or_a_letter_2	Use F1–F11 or a letter with a modifier.	Укажите F1–F11 или букву с модификатором.
+cannot_open_secret_service_install_secret	Cannot open Secret Service. Install secret-tool and unlock your keyring.	Не удалось открыть Secret Service. Установите secret-tool и разблокируйте связку ключей.
+check_the_key_format_transfer_requires	Check the key format. Transfer requires a .ptbackup file.	Проверьте формат ключа. Для переноса нужен файл .ptbackup.
+monitor	Monitor {} · {} × {}	Монитор {} · {} × {}
+no_capture_output	No capture output	Нет вывода захвата
+no_capture_channel	No capture channel	Нет канала захвата
+closed	Closed	Закрыто
+frame_size	Frame size	Размер кадра
+wgc_unavailable	WGC unavailable	Нет WGC
+size	Size	Размер
+surface_size	Surface size	Размер поверхности
+frame	Frame	Кадр
+profile_unavailable_check_keys_and_system	Profile unavailable. Check keys and system storage. Switch profiles or create a separate one to restore your ID from .ptbackup.	Профиль недоступен. Проверьте ключи и хранилище системы. Можно выбрать другой профиль или создать отдельный и восстановить ID из .ptbackup.
+invalid_profile_reference	Invalid profile reference	Неверная ссылка профиля
+first_profile	First profile	Первый профиль
+cannot_switch_profile	Cannot switch profile	Не удалось переключить профиль
+group_limit	Group limit	Лимит групп
+enter_a_name_and_select_friends	Enter a name and select friends.	Укажите название и выберите друзей.
+choose_a_confirmed_contact	Choose a confirmed contact.	Выберите подтверждённый контакт.
+up_to_eight_members	Up to eight members	До восьми участников
+no_group	No group	Нет группы
+you_left_this_group	You left this group	Вы покинули группу
+invitation_unavailable	Invitation unavailable	Приглашение недоступно
+invalid_group	Invalid group	Недопустимая группа
+invalid_membership	Invalid membership	Неверный состав группы
+cannot_change_group_owner	Cannot change group owner	Изменение владельца запрещено
+invalid_revision	Invalid revision	Недопустимая ревизия
+stopped	stopped	остановлены
+negotiation_response_received	Negotiation response received	Получен ответ на согласование
+request_sent_waiting_for_receipt	Request sent · waiting for receipt	Запрос отправлен · ждём получения
+waiting_for_tls_response	Waiting for TLS response	Ожидание ответа TLS
+response_over_tcp_tls	Response over TCP/TLS	Ответ получен по TCP/TLS
+reconnecting_2	Reconnecting	Восстановление связи
+both_pcs_need_version_0_2	Both PCs need version 0.2 or later	Нужна версия 0.2 или новее на обоих ПК
+no_response_from_peer	No response from peer	Нет ответа от собеседника
+direct_connection_quic	Direct connection · QUIC	Прямое соединение · QUIC
+encrypted_connection_via_relay	Encrypted connection via relay	Защищённая связь через relay
+choosing_route	Choosing route	Выбор маршрута
+direct_connection_tcp_tls	Direct connection · TCP/TLS	Прямое соединение · TCP/TLS
+no_connection	No connection	Нет соединения
+waiting_for_connection	Waiting for connection	Ожидание подключения
+network_still_starting	Network still starting.	Сеть ещё запускается.
+select_a_contact_first	Select a contact first.	Сначала выберите собеседника.
+send_or_accept_a_request_before	Send or accept a request before testing.	Проверить связь можно после отправки или принятия запроса.
+check_already_running	Check already running.	Проверка уже идёт.
+wait_for_checks_to_finish	Wait for checks to finish.	Дождитесь завершения проверок.
+checking_routes	Checking routes…	Проверяем маршруты…
+mdns_enabled	mDNS enabled	mDNS включён
+mdns_disabled	mDNS disabled	mDNS выключен
+disabled	disabled	выключен
+discovery_enabled	discovery enabled	поиск включён
+not_running	not running	не запущен
+peertalk_protocol_3_2_nlocal_addresses	PeerTalk {} · {} · protocol 3 / 2\nLocal addresses and UDP routes — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nNetwork probes — {}\n{}\nQueued · {messages} messages, {pending} contact operations	PeerTalk {} · {} · протокол 3 / 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}
+listening	listening	приём включён
+no_address	no address	нет адреса
+ndht_bootstrap_dns_n_of_4	\nDHT bootstrap DNS · {n} of 4	\nDNS начальных узлов DHT · {n} из 4
+never	never	ещё не было
+s_2	{} s	{} с
+npeer_status_nlast_connection_seen_nnext	\nPeer · {status}\nLast connection · {seen}\nNext attempt · {next}	\nСобеседник · {status}\nПоследняя связь · {seen}\nСледующая попытка · {next}
+nrelay_disabled_if_direct_connection_fails	\nRelay disabled. If direct connection fails, exchange fresh invitations.	\nРетрансляция выключена. Если прямой путь недоступен, обменяйтесь свежими приглашениями.
+nrelay_and_peer_connections_are_checked	\nRelay and peer connections are checked separately.	\nСлужба relay и связь с другом проверяются отдельно.
+nchat_available_calls_unavailable	\nChat available, calls unavailable	\nПереписка доступна, звонок недоступен
+nutc_events_n	\nUTC events · {}\n{}	\nСобытия UTC · {}\n{}
+no_data	no data	нет данных
+udp_v4_and_v6	UDP v4 and v6	UDP v4 и v6
+udp_unconfirmed	UDP unconfirmed	UDP не подтверждён
+id_lookup_address_found	ID lookup · address found	Поиск по ID · адрес найден
+id_lookup_no_reply_in_6	ID lookup · no reply in 6 s	Поиск по ID · нет ответа за 6 с
+signed_dht_record_received	signed DHT record received	получена подписанная запись DHT
+unconfirmed	unconfirmed	не подтверждён
+probe_reply_received	Probe reply received	Ответ на проверку получен
+no_probe_reply	No probe reply	Нет ответа на проверку
+checking_connection_2	Checking connection…	Проверяем подключение…
+connecting	Connecting…	Подключение…
+key_mismatch	Key mismatch	Ключ не совпал
+tcp_unavailable	TCP unavailable	TCP недоступен
+direct_path_not_found	Direct path not found	Прямой путь не найден
+peer_unavailable	Peer unavailable	Собеседник недоступен
+stream_size	Stream size	Размер показа
+image_size	Image size	Размер изображения
+large_frame	Large frame	Большой кадр
+an_active_call_with_no_other	An active call with no other screen share is required.	Нужен активный звонок без другой демонстрации.
+refresh_source_list	Refresh source list	Обновите список источников
+sharing_stopped_check_the_window_video	Sharing stopped. Check the window, video driver and system capture permissions.	Показ остановлен. Проверьте окно, видеодрайвер и разрешение системы на захват.
+source_unresponsive	Source unresponsive	Источник не отвечает
+opus_codec	Opus codec	Кодек Opus
+opus_decoder	Opus decoder	Декодер Opus
+opus_recording_error	Opus recording error	Ошибка записи Opus
+invalid_frame_size	Invalid frame size	Некорректный размер кадра
+invalid_opus_frame	Invalid Opus frame	Некорректный кадр Opus
+opus_sample_rate	Opus sample rate	Частота Opus
+microphone_busy_2	Microphone busy	Микрофон занят
+no_sound	No sound	Нет звука
+listen_after_ending_the_call_or	Listen after ending the call or test.	Прослушивание доступно после завершения разговора или проверки.
+damaged_recording	Damaged recording	Повреждение записи
+short_frame	Short frame	Короткий кадр
+no_audio_output	No audio output	Нет вывода звука
+reconnecting_3	Reconnecting…	Восстановление связи…
+finding_route	Finding route…	Поиск маршрута…
+rtt_ms_loss_kbps_buffer_ms	{} · RTT {} ms · loss {}% · {} kbps · buffer {} ms · echo {} · gaps {}	{} · RTT {} мс · потери {}% · {} кбит/с · буфер {} мс · эхо {} · пропуски {}
+on_2	on	вкл
+off	off	выкл
+contact_unavailable_check_contact_approval	Contact unavailable. Check contact approval.	Контакт недоступен. Проверьте подтверждение дружбы.
+peer_unavailable_check_connection	Peer unavailable. Check connection.	Собеседник недоступен. Проверьте связь.
+already_in_a_call	Already in a call	Уже есть звонок
+camera_available_for_private_calls_only	Camera available for private calls only	Камера доступна только в личных звонках
+group_unavailable	Group unavailable	Группа недоступна
+no_participants_available_to_call	No participants available to call	Нет доступных участников для звонка
+check_participants	Check participants	Проверьте список участников
+participant_already_selected	Participant already selected	Участник уже выбран
+check_the_call_recipient	Check the call recipient	Проверьте адресата звонка
+no_active_call	No active call	Нет разговора
+stop_testing_or_recording_first	Stop testing or recording first.	Сначала остановите проверку или запись.
+incoming_call_already_ended	Incoming call already ended	Входящий звонок уже завершён
+participant_left_the_call	Participant left the call	Участник вышел из разговора
+another_participant_started_sharing	Another participant started sharing	Другой участник начал показ экрана
+participant_joined	Participant joined	Участник подключился
+no_reply_from_participants	No reply from participants	Нет ответа от участников
+invalid_operation	Invalid operation	Некорректная операция
+request_already_changed_2	Request already changed	Запрос уже изменился
+outdated_action	Outdated action	Устаревшее действие
+too_many_requests	Too many requests	Слишком много запросов
+known_name_with_a_different_key	Known name with a different key. Compare fingerprints.	Знакомое имя с другим ключом. Сверьте отпечатки.
+new_contact_request	New contact request	Новый запрос в контакты
+state_changed	State changed	Состояние изменилось
+no_outgoing_action	No outgoing action	Нет исходящего действия
+no_operation_acknowledgement	No operation acknowledgement	Нет подтверждения операции
+no_response	No response	Нет ответа
+invalid_acknowledgement	Invalid acknowledgement	Неверное подтверждение
+outdated_acknowledgement	Outdated acknowledgement	Устаревшее подтверждение
+tcp_version	TCP version	Версия TCP
+invalid_key	Invalid key	Неверный ключ
+too_much_text_copy_only_the	Too much text. Copy only the ID.	Вставлено слишком много текста. Скопируйте только ID.
+paste_the_full_contact_id	Paste the full contact ID.	Вставьте полный ID собеседника.
+full_id_required_ask_your_friend	Full ID required. Ask your friend to select Copy my ID.	Нужен полный ID. Попросите друга выбрать «Скопировать мой ID».
+id_must_start_with_pt_in	ID must start with PT- in Latin letters.	ID должен начинаться с PT- латинскими буквами.
+invalid_digit_c_at_position_pos	Invalid digit {c} at position {pos}. IDs only use digits 2–7.	Цифра {c} на позиции {pos} недопустима. В ID используются только цифры 2–7.
+cyrillic_at_position_pos_copy_an	Cyrillic at position {pos}. Copy an ID with Latin letters.	Кириллица в позиции {pos}. Скопируйте ID с латинскими буквами.
+invalid_character_at_position_pos_after	Invalid character at position {pos} after PT-. Use A–Z and 2–7.	Недопустимый символ в позиции {pos} после PT-. Нужны A–Z и 2–7.
+full_id_required_expected_56_characters	Full ID required. Expected 56 characters after PT- excluding dashes. Got {}. Copy the whole ID.	Нужен полный ID. После PT- нужно 56 символов без дефисов. Сейчас {}. Скопируйте ID целиком.
+cannot_read_id_check_letters_and	Cannot read ID. Check letters and digits.	Не удалось прочитать ID. Проверьте буквы и цифры.
+checksum_mismatch_ask_your_contact_to	Checksum mismatch. Ask your contact to copy their ID again.	Контрольная сумма не совпала. Попросите собеседника скопировать ID заново.
+invalid_public_key_request_a_new	Invalid public key. Request a new ID.	Некорректный публичный ключ. Запросите новый ID.
+windows_could_not_open_or_protect	Windows could not open or protect the profile key (DPAPI)	Windows не смогла открыть или защитить ключ профиля (DPAPI)
+existing_database_key_missing_restore_the	Existing database key missing. Restore the original key and data folder or import a .ptbackup into a separate profile.	Отсутствует ключ существующей базы. Верните исходный ключ и папку данных или восстановите ID из .ptbackup в отдельном профиле.
+cannot_read_key_check_permissions_or	Cannot read key. Check permissions or restore your profile from .ptbackup.	Не удалось прочитать ключ. Проверьте права доступа или восстановите профиль из .ptbackup.
+cannot_open_key_check_secret_tool	Cannot open key. Check secret-tool, unlock your keyring or restore your ID from .ptbackup.	Не удалось открыть ключ. Проверьте secret-tool, разблокируйте связку ключей или восстановите ID из .ptbackup.
+cannot_open_key_check_system_storage	Cannot open key. Check system storage and account or restore your ID from .ptbackup.	Не удалось открыть ключ. Проверьте системное хранилище и учётную запись или восстановите ID из .ptbackup.
+damaged_profile_key	Damaged profile key	Повреждён ключ профиля
+cannot_replace_profile_key	Cannot replace profile key	Нельзя заменить ключ профиля
+encryption_failed	Encryption failed	Ошибка шифрования
+damaged_record	Damaged record	Повреждённая запись
+wrong_password_or_corrupted_data	Wrong password or corrupted data	Неверный пароль или данные повреждены
+use_at_least_12_characters_for_2	Use at least 12 characters for a backup	Для копии нужно не менее 12 символов
+argon2id_error	Argon2id error	Ошибка Argon2id
+invalid_backup_format	Invalid backup format	Неверный формат копии
+no_routes_yet_try_again_in	No routes yet. Try again in a few seconds.	Маршруты ещё не найдены. Попробуйте через несколько секунд.
+too_much_text_copy_only_the_2	Too much text. Copy only the ID or invitation.	Вставлено слишком много текста. Скопируйте только ID или приглашение.
+damaged_invitation_request_a_new_one	Damaged invitation. Request a new one.	Приглашение повреждено. Попросите новое.
+invalid_invitation_signature_request_a_new	Invalid invitation signature. Request a new invitation.	Подпись приглашения неверна. Запросите новое приглашение.
+invitation_expired_check_the_clock_or	Invitation expired. Check the clock or ask for another.	Приглашение просрочено. Проверьте часы или запросите новое.
+frame_limit	Frame limit	Лимит кадра
+invalid_frame_size_2	Invalid frame size	Неверный размер кадра
+camera_transmission_unavailable_on_this_platform	Camera transmission unavailable on this platform. Voice call continues.	Камера отправителя недоступна на этой платформе. Голосовой вызов продолжается.
+camera_unavailable	Camera unavailable	Камера недоступна
+no_camera	No camera	Нет камеры
+camera_error	Camera error	Ошибка камеры
+no_video_check_camera_and_windows	No video. Check camera and Windows permissions. Audio stays on.	Нет видеопотока. Проверьте камеру и разрешения Windows. Звук остаётся включён.
+startup_access_denied	Startup access denied	Нет доступа к автозапуску
+cannot_change_startup_setting	Cannot change startup setting	Не удалось изменить автозапуск
+save_language	Language saved. Reopen PeerTalk to apply.	Язык сохранён. Откройте PeerTalk заново.
+save_language_failed	Cannot save language.	Не удалось сохранить язык.
+request_limit_reached	Too many contact requests. Try again later.	Слишком много заявок. Повторите позже.

@@ -38,10 +38,10 @@ pub fn set_startup(on: bool) -> Result<()> {
     let exe = env::var_os("APPIMAGE")
         .map(PathBuf::from)
         .unwrap_or(env::current_exe()?);
-    let path = exe.to_str().context("Путь к программе")?;
+    let path = exe.to_str().context(crate::i18n::t("program_path"))?;
     ensure!(
         exe.is_absolute() && !path.contains(['\n', '\r', '"', '\\', '$', '\x60', '%']),
-        "Путь автозапуска"
+        crate::i18n::t("startup_path")
     );
     fs::create_dir_all(p.parent().unwrap())?;
     fs::write(

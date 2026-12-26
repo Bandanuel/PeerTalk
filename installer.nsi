@@ -19,7 +19,23 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Russian"
+LangString CollisionMessage ${LANG_ENGLISH} "This folder contains files with the same names. Choose another folder."
+LangString CollisionMessage ${LANG_RUSSIAN} "Эта папка содержит одноимённые файлы. Выберите другую папку."
+LangString CannotReplace ${LANG_ENGLISH} "Close PeerTalk and check available space before trying again."
+LangString CannotReplace ${LANG_RUSSIAN} "Закройте PeerTalk и проверьте свободное место перед повторной попыткой."
+VIProductVersion "0.5.0.0"
+VIAddVersionKey ProductName "PeerTalk"
+VIAddVersionKey FileDescription "PeerTalk Setup"
+VIAddVersionKey FileVersion "0.5.0-beta.1"
+VIAddVersionKey ProductVersion "0.5.0-beta.1"
+VIAddVersionKey LegalCopyright "PeerTalk contributors"
+Function .onInit
+  IfSilent langdone
+  !insertmacro MUI_LANGDLL_DISPLAY
+  langdone:
+FunctionEnd
 Section
   SetShellVarContext current
   SetOutPath "$INSTDIR"
@@ -30,15 +46,32 @@ Section
   StrCmp $0 "0.3.0" install
   StrCmp $0 "0.4.0" install
   StrCmp $0 "0.4.1" install
+  StrCmp $0 "0.5.0-beta.1" install
   IfFileExists "$INSTDIR\PeerTalk.exe" collision
   IfFileExists "$INSTDIR\installed.ini" collision
   IfFileExists "$INSTDIR\Uninstall-PeerTalk.exe" collision install
   collision:
-  MessageBox MB_ICONSTOP "Эта папка содержит одноимённые файлы. Выберите другую папку."
+  MessageBox MB_ICONSTOP "$(CollisionMessage)" /SD IDOK
   Abort
   install:
-  File "..\PeerTalk.exe"
-  WriteINIStr "$INSTDIR\installed.ini" "PeerTalk" "version" "0.4.1"
+  InitPluginsDir
+  ClearErrors
+  File "/oname=$PLUGINSDIR\PeerTalk.exe" "..\PeerTalk.exe"
+  IfErrors failed
+  ; Stage on the same volume. Leave the previous executable in place on failure.
+  GetTempFileName $2 "$INSTDIR"
+  IfErrors failed
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\PeerTalk.exe", w r2, i 0) i .r3'
+  StrCmp $3 0 cleanup
+  System::Call 'kernel32::MoveFileExW(w r2, w "$INSTDIR\PeerTalk.exe", i 9) i .r3'
+  StrCmp $3 0 cleanup installed
+  cleanup:
+  Delete "$2"
+  failed:
+  MessageBox MB_ICONSTOP "$(CannotReplace)" /SD IDOK
+  Abort
+  installed:
+  WriteINIStr "$INSTDIR\installed.ini" "PeerTalk" "version" "0.5.0-beta.1"
   WriteUninstaller "$INSTDIR\Uninstall-PeerTalk.exe"
   ${GetParameters} $0
   ${GetOptions} $0 "/NOINTEGRATION" $1
@@ -48,7 +81,7 @@ Section
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayName" "PeerTalk"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "UninstallString" '$\"$INSTDIR\Uninstall-PeerTalk.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayIcon" "$INSTDIR\PeerTalk.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayVersion" "0.4.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PeerTalk" "DisplayVersion" "0.5.0-beta.1"
   ${EndIf}
 SectionEnd
 Section "Uninstall"

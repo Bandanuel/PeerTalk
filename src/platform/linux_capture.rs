@@ -13,7 +13,7 @@ pub struct Target {
 }
 pub fn targets() -> Vec<Target> {
     vec![Target {
-        name: "Экран или окно · выбрать в системе".into(),
+        name: crate::i18n::t("screen_or_window_system_picker").into(),
         handle: 1,
         monitor: true,
     }]
@@ -50,7 +50,10 @@ impl Source {
         Ok(source)
     }
     pub fn next(&mut self, small: bool, rgb: &mut Vec<u8>) -> Result<Option<(u32, u32)>> {
-        ensure!(self.child.try_wait()?.is_none(), "Показ завершён");
+        ensure!(
+            self.child.try_wait()?.is_none(),
+            crate::i18n::t("sharing_ended")
+        );
         if !self.pending {
             self.child
                 .stdin
@@ -62,7 +65,7 @@ impl Source {
         let mut block = [0; 32768];
         loop {
             match self.child.stdout.as_mut().unwrap().read(&mut block) {
-                Ok(0) => anyhow::bail!("Портал закрыт"),
+                Ok(0) => anyhow::bail!(crate::i18n::t("portal_closed")),
                 Ok(n) => self.buf.extend_from_slice(&block[..n]),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(None),
                 Err(e) => return Err(e.into()),
@@ -70,9 +73,12 @@ impl Source {
             if self.buf.len() >= 4 {
                 let w = u16::from_le_bytes(self.buf[..2].try_into()?) as u32;
                 let h = u16::from_le_bytes(self.buf[2..4].try_into()?) as u32;
-                ensure!(w <= 1280 && h <= 720, "Размер кадра портала");
+                ensure!(w <= 1280 && h <= 720, crate::i18n::t("portal_frame_size"));
                 let size = 4 + (w * h * 3) as usize;
-                ensure!(self.buf.len() <= size, "Лишние данные портала");
+                ensure!(
+                    self.buf.len() <= size,
+                    crate::i18n::t("unexpected_portal_data")
+                );
                 if self.buf.len() == size {
                     self.pending = false;
                     if w * h == 0 {

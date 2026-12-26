@@ -1,3 +1,5 @@
+export { Language } from "locale.slint";
+import { Language } from "locale.slint";
 export {Talk,Speaker} from "talk.slint";
 import { Slider, ComboBox, ScrollView,TextEdit } from "std-widgets.slint";
 import { Label,Button,Check,Field,Glyph,Rule,Face } from "widgets.slint";
@@ -131,13 +133,14 @@ export component Main inherits Window {
         x:root.tiny ? 8px : 151px;y:40px;width:202px;
         Rectangle {border-color:#b7c8a5;border-width:1px;background:white;
             VerticalLayout {padding:5px;
-                Button{flat:true;title:"Мой профиль";clicked=>{menu-app.close();root.act("profile");}}
-                Button{flat:true;title:"Голос и видео";clicked=>{menu-app.close();root.act("voice");}}
-                Button{flat:true;title:"Резервная копия";clicked=>{menu-app.close();root.act("backup");}}
-                Button{flat:true;title:"О программе";clicked=>{menu-app.close();root.act("about");}}
+                Button{flat:true;title:Language.msg-my_profile;clicked=>{menu-app.close();root.act("profile");}}
+                Button{flat:true;title:Language.msg-voice_and_video;clicked=>{menu-app.close();root.act("voice");}}
+                Button{flat:true;title:Language.msg-backup;clicked=>{menu-app.close();root.act("backup");}}
+                Button{flat:true;title:"English / Русский";clicked=>{menu-app.close();root.act("language");}}
+                Button{flat:true;title:Language.msg-about;clicked=>{menu-app.close();root.act("about");}}
                 Rule{}
-                Button{flat:true;title:"Свернуть в трей";clicked=>{menu-app.close();root.act("hide");}}
-                Button{flat:true;title:"Выход";clicked=>{menu-app.close();root.act("quit");}}
+                Button{flat:true;title:Language.msg-hide_in_tray;clicked=>{menu-app.close();root.act("hide");}}
+                Button{flat:true;title:Language.msg-quit;clicked=>{menu-app.close();root.act("quit");}}
             }
         }
     }
@@ -145,11 +148,11 @@ export component Main inherits Window {
         x:min(269px,root.width - 201px);y:40px;width:195px;
         Rectangle {border-color:#b7c8a5;border-width:1px;background:white;
             VerticalLayout {padding:5px;
-                Button{flat:true;title:"Добавить друга";clicked=>{menu-people.close();root.act("add");}}
-                Button{flat:true;title:"Создать группу";clicked=>{menu-people.close();root.act("new-room");}}
-                Button{flat:true;title:"Общий звонок";clicked=>{menu-people.close();root.act("conference");}}
-                Button{flat:true;title:"Скопировать мой ID";clicked=>{menu-people.close();root.act("copy");}}
-                Button{flat:true;title:"Сверить ключ";enabled:root.chosen;clicked=>{menu-people.close();root.act("key");}}
+                Button{flat:true;title:Language.msg-add_a_friend;clicked=>{menu-people.close();root.act("add");}}
+                Button{flat:true;title:Language.msg-create_group;clicked=>{menu-people.close();root.act("new-room");}}
+                Button{flat:true;title:Language.msg-group_call;clicked=>{menu-people.close();root.act("conference");}}
+                Button{flat:true;title:Language.msg-copy_my_id;clicked=>{menu-people.close();root.act("copy");}}
+                Button{flat:true;title:Language.msg-verify_key;enabled:root.chosen;clicked=>{menu-people.close();root.act("key");}}
             }
         }
     }
@@ -173,11 +176,11 @@ export component Main inherits Window {
                         Label{text:"Talk";color:#d74d6c;font-size:21px;font-weight:700;}
                     }
                 }
-                Button{locked:root.panel!="";flat:true;title:root.tiny?"Меню":"Приложение";clicked=>{menu-app.show();}}
-                Button{locked:root.panel!="";flat:true;title:"Контакты";clicked=>{menu-people.show();}}
-                Button{locked:root.panel!="";flat:true;title:root.tiny?"":"Настройки";icon:@image-url("gear.svg");hint:"Настройки";clicked=>{root.act("settings");}}
+                Button{locked:root.panel!="";flat:true;title:root.tiny?Language.msg-menu:Language.msg-app;clicked=>{menu-app.show();}}
+                Button{locked:root.panel!="";flat:true;title:Language.msg-contacts;clicked=>{menu-people.show();}}
+                Button{locked:root.panel!="";flat:true;title:root.tiny?"":Language.msg-settings;icon:@image-url("gear.svg");hint:Language.msg-settings;clicked=>{root.act("settings");}}
                 Rectangle{horizontal-stretch:1;}
-                if root.width>665px:Button{locked:root.panel!="";icon:@image-url("lock.svg");flat:true;title:"Приватность";size:13px;clicked=>{root.act("about");}}
+                if root.width>665px:Button{locked:root.panel!="";icon:@image-url("lock.svg");flat:true;title:Language.msg-privacy;size:13px;clicked=>{root.act("about");}}
             }
         }
         Rule{background:#b8cc9d;}
@@ -206,17 +209,17 @@ export component Main inherits Window {
                     Rectangle {height:root.short-window?43px:88px;background:#f1f7e6;
                         VerticalLayout {padding-left:14px;padding-right:14px;spacing:9px;padding-bottom:root.short-window?6px:10px;
                             HorizontalLayout{spacing:5px;
-                                Field{locked:root.panel!="";search:true;hint:root.tiny?"Поиск":"Поиск контактов";value<=>root.lookup;edited=>{root.filter();}}
+                                Field{locked:root.panel!="";search:true;hint:root.tiny?Language.msg-search:Language.msg-search_contacts;value<=>root.lookup;edited=>{root.filter();}}
                                 if root.short-window:Button{locked:root.panel!="";title:"+ ID";green:true;clicked=>{root.act("add");}}
-                                if root.short-window:Button{locked:root.panel!="";title:"Мой ID";clicked=>{root.act("id");}}
+                                if root.short-window:Button{locked:root.panel!="";title:Language.msg-my_id;clicked=>{root.act("id");}}
                             }
-                            if !root.short-window:Button {locked:root.panel!="";title:"Добавить друга";icon:@image-url("add.svg");green:true;clicked=>{root.act("add");}}
+                            if !root.short-window:Button {locked:root.panel!="";title:Language.msg-add_a_friend;icon:@image-url("add.svg");green:true;clicked=>{root.act("add");}}
                         }
                     }
                     Rule{}
                     if !root.short-window:Rectangle {height:36px;background:#e8efdc;
                         HorizontalLayout {cross-axis-alignment:center;padding-left:16px;padding-right:16px;
-                            Label {text:"Контакты";font-weight:600;color:#597046;font-size:13px;}
+                            Label {text:Language.msg-contacts;font-weight:600;color:#597046;font-size:13px;}
                             Label {text:""+root.people.length;horizontal-alignment:right;color:#647856;font-size:13px;}
                         }
                     }
@@ -224,8 +227,8 @@ export component Main inherits Window {
                     Rectangle {vertical-stretch:1;background:#fcfdf9;
                         if root.people.length==0 && root.height>=286px && parent.height>=106px:VerticalLayout {y:max(2px,min(33px,parent.height - 92px));height:90px;spacing:6px;alignment:start;
                             Glyph {cross-axis-self-alignment:center;source:@image-url("chat.svg");width:30px;height:30px;ink:#9fb58b;}
-                            Label{text:root.lookup==""?"Пока нет контактов":"Никого не нашли";horizontal-alignment:center;color:#637455;font-weight:600;}
-                            Label{text:root.lookup==""?"Здесь появятся заявки в контакты":"Попробуйте другое имя";horizontal-alignment:center;font-size:12px;color:#78876e;}
+                            Label{text:root.lookup==""?Language.msg-no_contacts_yet:Language.msg-no_results;horizontal-alignment:center;color:#637455;font-weight:600;}
+                            Label{text:root.lookup==""?Language.msg-contact_requests_will_appear_here:Language.msg-try_another_name;horizontal-alignment:center;font-size:12px;color:#78876e;}
                         }
                         ScrollView {horizontal-scrollbar-policy:always-off;
                             VerticalLayout {alignment:start;
@@ -245,10 +248,10 @@ export component Main inherits Window {
                                     if focus-buddy.has-focus:Rectangle{border-color:#699343;border-width:1px;}
                                     ta:=TouchArea{mouse-cursor:pointer;clicked=>{root.select(p.id);}}
                                     ContextMenuArea { Menu {
-                                        MenuItem {title:"Закрепить / открепить";activated=>{root.select(p.id);root.act("pin");}}
-                                        MenuItem {title:"Уведомления вкл. / выкл.";activated=>{root.select(p.id);root.act("quiet");}}
-                                        MenuItem {title:p.status>=8?"Участники":"Сверить ключ";activated=>{root.select(p.id);root.act("key");}}
-                                        MenuItem {enabled:p.status<8;title:p.status==3?"Разблокировать":"Заблокировать";activated=>{root.select(p.id);root.act("block");}}
+                                        MenuItem {title:Language.msg-pin_unpin;activated=>{root.select(p.id);root.act("pin");}}
+                                        MenuItem {title:Language.msg-toggle_notifications;activated=>{root.select(p.id);root.act("quiet");}}
+                                        MenuItem {title:p.status>=8?Language.msg-members:Language.msg-verify_key;activated=>{root.select(p.id);root.act("key");}}
+                                        MenuItem {enabled:p.status<8;title:p.status==3?Language.msg-unblock:Language.msg-block;activated=>{root.select(p.id);root.act("block");}}
                                     }}
                                 }
                             }
@@ -256,7 +259,7 @@ export component Main inherits Window {
                     }
                     Rule{}
                     if !root.short-window:Rectangle {height:48px;background:#f1f6e8;
-                        Button{locked:root.panel!="";title:"Мой ID";icon:@image-url("copy.svg");flat:true;width:parent.width - 22px;clicked=>{root.act("id");}}
+                        Button{locked:root.panel!="";title:Language.msg-my_id;icon:@image-url("copy.svg");flat:true;width:parent.width - 22px;clicked=>{root.act("id");}}
                     }
                 }
             }
@@ -268,63 +271,63 @@ export component Main inherits Window {
                     VerticalLayout {alignment:center;spacing:0px;
                         if root.height>450px:Image {cross-axis-self-alignment:center;source:@image-url("welcome.svg");width:254px;height:min(162px,root.height - 305px);}
                         Rectangle{height:12px;}
-                        Label {text:"Начните общение";font-size:26px;font-weight:700;horizontal-alignment:center;color:#405630;height:39px;}
+                        Label {text:Language.msg-start_a_conversation;font-size:26px;font-weight:700;horizontal-alignment:center;color:#405630;height:39px;}
                         Rectangle{height:4px;}
-                        Label{text:"Добавьте собеседника по ID или отправьте ему\nсвой идентификатор.";horizontal-alignment:center;color:#677460;font-size:15px;height:49px;}
+                        Label{text:Language.msg-add_someone_by_id_or_send;horizontal-alignment:center;color:#677460;font-size:15px;height:49px;}
                         Rectangle{height:19px;}
                         HorizontalLayout {cross-axis-alignment:center;alignment:center;spacing:10px;height:40px;
-                            Button{locked:root.panel!="";height:39px;berry:true;icon:@image-url("add.svg");title:"Добавить друга";clicked=>{root.act("add");}}
-                            Button{locked:root.panel!="";height:39px;title:"Скопировать мой ID";icon:@image-url("copy.svg");clicked=>{root.act("copy");}}
+                            Button{locked:root.panel!="";height:39px;berry:true;icon:@image-url("add.svg");title:Language.msg-add_a_friend;clicked=>{root.act("add");}}
+                            Button{locked:root.panel!="";height:39px;title:Language.msg-copy_my_id;icon:@image-url("copy.svg");clicked=>{root.act("copy");}}
                         }
                         Rectangle{height:23px;}
                         HorizontalLayout {cross-axis-alignment:center;height:22px;spacing:6px;alignment:center;
                             Glyph {source:@image-url("shield.svg");width:16px;height:16px;ink:#78945b;}
-                            Label{text:"Сквозное шифрование";color:#72865e;font-size:13px;}
+                            Label{text:Language.msg-end_to_end_encryption;color:#72865e;font-size:13px;}
                         }
                     }
                 }
                 if root.chosen:VerticalLayout {
                     Rectangle {height:root.short-window?49px:70px;background:@linear-gradient(180deg,#fff,#f9fbf5);
                         HorizontalLayout {cross-axis-alignment:center;padding-left:root.tiny?4px:18px;padding-right:root.tiny?4px:14px;spacing:root.tiny?2px:9px;
-                            if root.single:Button{locked:root.panel!="";title:"‹";size:23px;width:30px;flat:true;hint:"К контактам";clicked=>{root.select("");}}
+                            if root.single:Button{locked:root.panel!="";title:"‹";size:23px;width:30px;flat:true;hint:Language.msg-back_to_contacts;clicked=>{root.select("");}}
                             if !root.tiny:Face{avatar:root.peer.pic;initial:root.peer.initial;online:root.peer.online;width:47px;height:47px;}
                             VerticalLayout {alignment:center;spacing:2px;
                                 Label{text:root.peer.who;font-size:root.tiny?15px:18px;min-width:28px;font-weight:600;}
                                 Label{min-width:20px;text:root.peer.sub;color:root.peer.online?#628b39:#73826b;font-size:13px;}
                             }
-                            if root.ready:Button{locked:root.panel!="";hint:"Найти сообщение";width:36px;icon:@image-url("search.svg");flat:true;clicked=>{root.searching=!root.searching;root.needle="";root.find();}}
-                            if root.ready:Button{locked:root.panel!="";width:root.tiny?36px:124px;green:true;hint:root.peer.online?"Позвонить":"Звонок доступен, когда контакт в сети";title:root.tiny?"":"Позвонить";icon:@image-url("phone.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("call");}}
-                            if root.ready && !root.room:Button{locked:root.panel!="";hint:root.peer.online?"Видеозвонок":"Видеозвонок доступен, когда контакт в сети";width:36px;icon:@image-url("video.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("video");}}
+                            if root.ready:Button{locked:root.panel!="";hint:Language.msg-find_message;width:36px;icon:@image-url("search.svg");flat:true;clicked=>{root.searching=!root.searching;root.needle="";root.find();}}
+                            if root.ready:Button{locked:root.panel!="";width:root.tiny?36px:124px;green:true;hint:root.peer.online?Language.msg-call:Language.msg-calls_are_available_when_the_contact;title:root.tiny?"":Language.msg-call;icon:@image-url("phone.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("call");}}
+                            if root.ready && !root.room:Button{locked:root.panel!="";hint:root.peer.online?Language.msg-video_call:Language.msg-video_calls_are_available_when_the;width:36px;icon:@image-url("video.svg");enabled:root.can-call && root.stage==0 && !root.recording;clicked=>{root.act("video");}}
                             Button{locked:root.panel!="";width:34px;flat:true;icon:@image-url("dots.svg");clicked=>{root.act("key");}}
                         }
                     }
                     Rule{}
                     if root.ready && !root.room && root.peer.online && !root.can-call:Label{
-                        text:"Переписка доступна, звонок недоступен";wrap:word-wrap;color:#92334e;
+                        text:Language.msg-chat_available_calls_unavailable;wrap:word-wrap;color:#92334e;
                         font-size:14px;horizontal-alignment:center;
                     }
                     if root.searching && root.ready:Rectangle{height:root.short-window?38px:51px;background:#f4f8ed;
-                        Field{locked:root.panel!="";initial-focus:true;width:parent.width - 32px;search:true;hint:"Найти в переписке";value<=>root.needle;edited=>{root.find();}}
+                        Field{locked:root.panel!="";initial-focus:true;width:parent.width - 32px;search:true;hint:Language.msg-search_conversation;value<=>root.needle;edited=>{root.find();}}
                     }
                     if !root.ready && !root.old-history:ScrollView {width:min(parent.width,408px);cross-axis-self-alignment:center;horizontal-scrollbar-policy:always-off;
                         VerticalLayout{padding:12px;spacing:10px;alignment:center;
                             if !root.short-window:Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:76px;height:76px;}
-                            Label{text:root.peer.status==1?"Запрос в контакты":root.peer.status==3?"Контакт заблокирован":root.peer.sub;wrap:word-wrap;font-size:18px;font-weight:600;horizontal-alignment:center;}
-                            Label{text:root.peer.status==0 || root.peer.status==6?root.detail+" · Повтор автоматически. Если связь не появится, обменяйтесь приглашениями через «Мой ID».":root.peer.status==1?"Сверьте ID с собеседником перед принятием запроса.":"Обмен сообщениями отключён.";wrap:word-wrap;horizontal-alignment:center;color:#718065;}
-                            if root.peer.status==9:Button{title:"Вступить в группу";green:true;clicked=>{root.act("join");}}
-                            if root.peer.status==9:Button{title:"Отклонить";clicked=>{root.act("leave");}}
-                            if root.peer.status==1:Button{locked:root.panel!="";title:"Принять";green:true;clicked=>{root.act("accept");}}
-                            if root.peer.status==1:Button{locked:root.panel!="";title:"Отклонить";clicked=>{root.act("decline");}}
-                            if root.peer.status==0:Button{locked:root.panel!="";title:"Отменить запрос";clicked=>{root.act("cancel-request");}}
-                            if root.peer.status==0 || root.peer.status==6:Button{locked:root.panel!="";title:"Повторить попытку";clicked=>{root.act("retry");}}
-                            if root.peer.status==4 || root.peer.status==7:Button{locked:root.panel!="";title:"Отправить свой запрос";clicked=>{root.act("request-again");}}
-                            Button{locked:root.panel!="";title:"Сверить ID";clicked=>{root.act("key");}}
-                            if !root.room:Button{locked:root.panel!="";title:root.peer.status==3?"Разблокировать":"Заблокировать";clicked=>{root.act("block");}}
+                            Label{text:root.peer.status==1?Language.msg-contact_request:root.peer.status==3?Language.msg-contact_blocked:root.peer.sub;wrap:word-wrap;font-size:18px;font-weight:600;horizontal-alignment:center;}
+                            Label{text:root.peer.status==0 || root.peer.status==6?root.detail+Language.msg-retrying_automatically_if_this_continues_exchange:root.peer.status==1?Language.msg-verify_the_id_before_accepting:Language.msg-messaging_disabled;wrap:word-wrap;horizontal-alignment:center;color:#718065;}
+                            if root.peer.status==9:Button{title:Language.msg-join_group;green:true;clicked=>{root.act("join");}}
+                            if root.peer.status==9:Button{title:Language.msg-decline;clicked=>{root.act("leave");}}
+                            if root.peer.status==1:Button{locked:root.panel!="";title:Language.msg-accept;green:true;clicked=>{root.act("accept");}}
+                            if root.peer.status==1:Button{locked:root.panel!="";title:Language.msg-decline;clicked=>{root.act("decline");}}
+                            if root.peer.status==0:Button{locked:root.panel!="";title:Language.msg-cancel_request;clicked=>{root.act("cancel-request");}}
+                            if root.peer.status==0 || root.peer.status==6:Button{locked:root.panel!="";title:Language.msg-try_again;clicked=>{root.act("retry");}}
+                            if root.peer.status==4 || root.peer.status==7:Button{locked:root.panel!="";title:Language.msg-send_your_own_request;clicked=>{root.act("request-again");}}
+                            Button{locked:root.panel!="";title:Language.msg-verify_id;clicked=>{root.act("key");}}
+                            if !root.room:Button{locked:root.panel!="";title:root.peer.status==3?Language.msg-unblock:Language.msg-block;clicked=>{root.act("block");}}
                         }
                     }
-                    if root.old-history:Button{locked:root.panel!="";title:"Ждём подтверждения · Повторить";clicked=>{root.act("retry");}}
+                    if root.old-history:Button{locked:root.panel!="";title:Language.msg-awaiting_approval_retry;clicked=>{root.act("retry");}}
                     if root.ready || root.old-history:Rectangle{vertical-stretch:1;
-                        if root.lines.length==0:Label{text:root.needle==""?"Сообщений пока нет":"Совпадений нет";horizontal-alignment:center;color:#7e8b72;}
+                        if root.lines.length==0:Label{text:root.needle==""?Language.msg-no_messages_yet:Language.msg-no_matches;horizontal-alignment:center;color:#7e8b72;}
                         msgs:=ScrollView {horizontal-scrollbar-policy:always-off;
                             property <int> scroll-to-end: root.bottom;
                             property <int> restore-top:root.keep-top;
@@ -337,7 +340,7 @@ export component Main inherits Window {
                             changed visible-height=>{root.scroll-max=self.content-height - self.visible-height;if root.pinned && self.loaded-height==0px {self.content-y=min(0px,self.visible-height - self.content-height);}}
                             scrolled=>{root.pinned=self.content-y+self.content-height<=self.visible-height + 25px;}
                             VerticalLayout {alignment:start;padding:15px;spacing:9px;
-                                if root.earlier:Button{locked:root.panel!="";flat:true;title:"Показать предыдущие";clicked=>{msgs.loaded-height=msgs.content-height;msgs.saved-y=msgs.content-y;root.act("more");}}
+                                if root.earlier:Button{locked:root.panel!="";flat:true;title:Language.msg-load_earlier_messages;clicked=>{msgs.loaded-height=msgs.content-height;msgs.saved-y=msgs.content-y;root.act("more");}}
                                 for m in root.lines:VerticalLayout{spacing:5px;
                                     if m.day!="": Label {text:m.day;horizontal-alignment:center;font-size:12px;color:#7b866d;height:28px;}
                                     HorizontalLayout {cross-axis-alignment:center;
@@ -348,17 +351,17 @@ export component Main inherits Window {
                                                 if m.quote!="":Label{text:"↳ "+m.quote;font-size:13px;color:#738069;wrap:word-wrap;}
                                                 if m.photo.width>0:Image{source:m.photo;width:168px;height:122px;image-fit:contain;}
                                                 TextInput{enabled:root.panel=="";read-only:true;single-line:false;wrap:word-wrap;text:m.body;min-width:40px;min-height:self.preferred-height;selection-background-color:#6f964e;font-size:15px;color:m.gone?#818879:#2f382a;}
-                                                if m.file:Button{locked:root.panel!="";height:28px;title:m.voice?"▷   Воспроизвести":"Сохранить как…";size:13px;clicked=>{root.item(m.uid,m.mine,"open");}}
+                                                if m.file:Button{locked:root.panel!="";height:28px;title:m.voice?Language.msg-play:Language.msg-save_as;size:13px;clicked=>{root.item(m.uid,m.mine,"open");}}
                                                 HorizontalLayout {cross-axis-alignment:center;spacing:10px;
                                                     Label{text:m.info;font-size:11px;color:#67745d;}
                                                     Button{locked:root.panel!="";icon:@image-url("dots.svg");flat:true;height:20px;width:26px;clicked=>{root.item(m.uid,m.mine,"actions");}}
                                                 }
                                             }
                                             ContextMenuArea{Menu{
-                                                MenuItem{title:"Ответить";activated=>{root.item(m.uid,m.mine,"reply");}}
-                                                MenuItem{title:"Копировать";activated=>{root.item(m.uid,m.mine,"copy");}}
-                                                MenuItem{title:"Изменить";enabled:m.mine && !m.gone && !m.file;activated=>{root.item(m.uid,m.mine,"edit");}}
-                                                MenuItem{title:"Удалить";enabled:m.mine && !m.gone;activated=>{root.item(m.uid,m.mine,"delete");}}
+                                                MenuItem{title:Language.msg-reply;activated=>{root.item(m.uid,m.mine,"reply");}}
+                                                MenuItem{title:Language.msg-copy;activated=>{root.item(m.uid,m.mine,"copy");}}
+                                                MenuItem{title:Language.msg-edit;enabled:m.mine && !m.gone && !m.file;activated=>{root.item(m.uid,m.mine,"edit");}}
+                                                MenuItem{title:Language.msg-delete;enabled:m.mine && !m.gone;activated=>{root.item(m.uid,m.mine,"delete");}}
                                             }}
                                         }
                                         if !m.mine:Rectangle{horizontal-stretch:1;min-width:root.tiny?5px:47px;}
@@ -367,9 +370,9 @@ export component Main inherits Window {
                             }
                         }
                     }
-                    if root.ready && !root.pinned && (root.height>=320px || (!root.searching && root.compose-mode=="" && root.transfer=="")):Button{locked:root.panel!="";title:"К новым сообщениям ↓";height:28px;flat:true;clicked=>{root.bottom+=1;root.act("read");}}
+                    if root.ready && !root.pinned && (root.height>=320px || (!root.searching && root.compose-mode=="" && root.transfer=="")):Button{locked:root.panel!="";title:Language.msg-new_messages;height:28px;flat:true;clicked=>{root.bottom+=1;root.act("read");}}
                     if root.ready && root.transfer!="" && (root.height>=320px || (!root.searching && root.compose-mode=="")):Rectangle{height:33px;background:#edf4e2;
-                        HorizontalLayout{cross-axis-alignment:center;padding-left:12px;Label{text:root.transfer;font-size:12px;}Button{locked:root.panel!="";height:26px;title:"Отменить";clicked=>{root.act("cancel-file");}}}
+                        HorizontalLayout{cross-axis-alignment:center;padding-left:12px;Label{text:root.transfer;font-size:12px;}Button{locked:root.panel!="";height:26px;title:Language.msg-cancel;clicked=>{root.act("cancel-file");}}}
                     }
                     if root.ready:Rule{}
                     if root.ready && root.compose-mode!="" && (!root.searching || root.height>320px):Rectangle{height:32px;background:#f2f6ec;
@@ -380,13 +383,13 @@ export component Main inherits Window {
                     }
                     if root.ready:Rectangle{height:root.short-window?49px:(root.tall?113px:68px);background:#f6f9f1;
                         HorizontalLayout {cross-axis-alignment:center;padding-left:11px;padding-right:13px;spacing:6px;
-                            if !root.recording:Button{locked:root.panel!="";hint:"Прикрепить файл";width:37px;height:37px;flat:true;icon:@image-url("clip.svg");clicked=>{root.act("file");}}
+                            if !root.recording:Button{locked:root.panel!="";hint:Language.msg-attach_file;width:37px;height:37px;flat:true;icon:@image-url("clip.svg");clicked=>{root.act("file");}}
                             if !root.recording:TextEdit{enabled:root.panel=="";
                                 init=>{if root.panel=="" && !root.searching{self.focus();}}
                                 property <int> take-focus:root.input-focus;
                                 changed take-focus=>{self.focus();}
                                 min-width:67px;height:parent.height - (root.short-window?6px:18px);
-                                text<=>root.draft; placeholder-text:root.tiny?"Сообщение…":"Введите сообщение…";
+                                text<=>root.draft; placeholder-text:root.tiny?Language.msg-message:Language.msg-type_a_message;
                                 wrap:word-wrap; font-size:14px;
                                 edited(t)=>{root.type();}
                                 key-pressed(e)=>{
@@ -404,10 +407,10 @@ export component Main inherits Window {
                                     reject
                                 }
                             }
-                            if !root.recording:Button{locked:root.panel!="";hint:"Записать голос";width:37px;flat:true;icon:@image-url("mic.svg");clicked=>{root.act("record");}}
-                            if root.recording:Label{text:"●   Идёт запись голоса";color:#c64464;}
-                            if root.recording:Button{locked:root.panel!="";title:"Отмена";clicked=>{root.act("discard");}}
-                            Button{locked:root.panel!="";width:root.tiny?39px:124px;height:37px;hint:"Отправить";title:root.tiny?"":"Отправить";icon:@image-url("send.svg");berry:true;clicked=>{root.act("send");}}
+                            if !root.recording:Button{locked:root.panel!="";hint:Language.msg-record_voice;width:37px;flat:true;icon:@image-url("mic.svg");clicked=>{root.act("record");}}
+                            if root.recording:Label{text:Language.msg-recording_voice;color:#c64464;}
+                            if root.recording:Button{locked:root.panel!="";title:Language.msg-cancel_2;clicked=>{root.act("discard");}}
+                            Button{locked:root.panel!="";width:root.tiny?39px:124px;height:37px;hint:Language.msg-send;title:root.tiny?"":Language.msg-send;icon:@image-url("send.svg");berry:true;clicked=>{root.act("send");}}
                         }
                     }
                 }
@@ -421,9 +424,9 @@ export component Main inherits Window {
                     TouchArea{mouse-cursor:pointer;clicked=>{root.act("diagnostic");}}}
                 Rectangle{horizontal-stretch:1;}
                 if root.ready && !root.tiny:Glyph{source:@image-url("lock.svg");width:14px;height:14px;}
-                if root.ready && !root.tiny:Label{text:root.peer.online?(root.can-call?"Сквозное шифрование":"Только переписка"):"Сообщения останутся в очереди";font-size:12px;color:#566e43;}
+                if root.ready && !root.tiny:Label{text:root.peer.online?(root.can-call?Language.msg-end_to_end_encryption:Language.msg-chat_only):Language.msg-messages_will_stay_queued;font-size:12px;color:#566e43;}
                 Rectangle{width:11px;}
-                Button{locked:root.panel!="";title:"Сеть";flat:true;size:12px;height:25px;clicked=>{root.act("diagnostic");}}
+                Button{locked:root.panel!="";title:Language.msg-network;flat:true;size:12px;height:25px;clicked=>{root.act("diagnostic");}}
             }
         }
     }
@@ -433,9 +436,9 @@ export component Main inherits Window {
             Label{text:root.calling;font-weight:600;horizontal-alignment:center;}
 
             HorizontalLayout {cross-axis-alignment:center;spacing:8px;alignment:center;
-                if root.stage!=2:Button{green:true;title:"Разговор";clicked=>{root.act("talk");}}
-                if root.stage==2:Button{locked:root.panel!="";title:root.video?"С камерой":"Принять";green:true;clicked=>{root.act("answer");}}
-                Button{locked:root.panel!="";title:root.stage==2?"Отклонить":"Завершить";berry:true;clicked=>{root.act("end");}}
+                if root.stage!=2:Button{green:true;title:Language.msg-call_2;clicked=>{root.act("talk");}}
+                if root.stage==2:Button{locked:root.panel!="";title:root.video?Language.msg-with_video:Language.msg-accept;green:true;clicked=>{root.act("answer");}}
+                Button{locked:root.panel!="";title:root.stage==2?Language.msg-decline:Language.msg-end_call;berry:true;clicked=>{root.act("end");}}
             }
         }
     }
@@ -450,7 +453,7 @@ export component Main inherits Window {
                 HorizontalLayout {cross-axis-alignment:center;padding-left:18px;padding-right:9px;spacing:10px;
                     Image{source:@image-url("logo.svg");width:27px;height:27px;}
                     Label{text:root.panel-title;font-size:16px;font-weight:600;}
-                    close-dialog:=Button{hint:"Закрыть";icon:@image-url("close.svg");width:30px;height:30px;flat:true;clicked=>{root.close-panel();}}
+                    close-dialog:=Button{hint:Language.msg-close;icon:@image-url("close.svg");width:30px;height:30px;flat:true;clicked=>{root.close-panel();}}
                 }
             }
             ScrollView {y:46px;height:parent.height - 46px;
@@ -462,212 +465,215 @@ export component Main inherits Window {
                 if root.problem!="":Label{wrap:word-wrap;color:#b13452;font-weight:600;text:root.problem;}
                 if root.busy!="":Label{wrap:word-wrap;color:#526e37;text:root.busy;}
                 if root.panel=="restore-backup":VerticalLayout{spacing:10px;
-                    Label{text:"Это перенос того же ID. Закройте PeerTalk на прежнем устройстве. Открыть профиль при следующем запуске? PeerTalk закроется. Текущий профиль и его история останутся на компьютере.";wrap:word-wrap;}
-                    Button{title:"Восстановить и выйти";green:true;clicked=>{root.act("restore-backup");}}
-                    Button{title:"Отмена";clicked=>{root.close-panel();}}
+                    Label{text:Language.msg-this_transfers_the_same_id_close;wrap:word-wrap;}
+                    Button{title:Language.msg-restore_and_quit;green:true;clicked=>{root.act("restore-backup");}}
+                    Button{title:Language.msg-cancel_2;clicked=>{root.close-panel();}}
                 }
                 if root.panel=="confirm":VerticalLayout{spacing:10px;
                     Label{text:root.confirm-text;wrap:word-wrap;}
                     Button{title:root.confirm-label;berry:true;clicked=>{root.act("confirm");}}
-                    Button{title:"Отмена";clicked=>{root.close-panel();}}
+                    Button{title:Language.msg-cancel_2;clicked=>{root.close-panel();}}
                 }
                 if root.panel=="image":VerticalLayout{spacing:12px;
                     Image{source:root.paste-preview;image-fit:contain;height:145px;}
-                    Label{text:"Получатель · "+root.peer.who;wrap:word-wrap;}
-                    Button{title:"Отправить изображение";green:true;clicked=>{root.act("send-image");}}
-                    Button{title:"Отмена";clicked=>{root.close-panel();}}
+                    Label{text:Language.msg-recipient+root.peer.who;wrap:word-wrap;}
+                    Button{title:Language.msg-send_image;green:true;clicked=>{root.act("send-image");}}
+                    Button{title:Language.msg-cancel_2;clicked=>{root.close-panel();}}
                 }
                 if root.panel=="diagnostic":VerticalLayout{spacing:10px;
                     Label{wrap:word-wrap;text:root.diagnostic;font-size:13px;}
-                    if root.chosen && root.peer.status!=3:Button{size:13px;title:root.tiny?"Проверить связь":"Проверить соединение с собеседником";clicked=>{root.act("check");}}
-                    Button{title:"Повторить подключение";green:true;clicked=>{root.act("retry");}}
-                    Button{title:"Скопировать диагностику";clicked=>{root.act("copy-diag");}}
-                    Button{title:"Настройки сети";clicked=>{root.act("settings");}}
+                    if root.chosen && root.peer.status!=3:Button{size:13px;title:root.tiny?Language.msg-check_connection:Language.msg-check_connection_to_peer;clicked=>{root.act("check");}}
+                    Button{title:Language.msg-reconnect;green:true;clicked=>{root.act("retry");}}
+                    Button{title:Language.msg-copy_diagnostics;clicked=>{root.act("copy-diag");}}
+                    Button{title:Language.msg-network_settings;clicked=>{root.act("settings");}}
                 }
                 if root.panel=="add":VerticalLayout{spacing:10px;
-                    Label{text:"ID или приглашение";font-weight:600;}
+                    Label{text:Language.msg-id_or_invitation;font-weight:600;}
                     HorizontalLayout{spacing:6px;cross-axis-alignment:center;
                         code-input:=Field{initial-focus:true;value<=>root.code;hint:"PT-…";enter=>{root.act("request");}}
-                        Button{title:"Вставить";clicked=>{code-input.paste-all();root.validate-id();}}
+                        Button{title:Language.msg-paste;clicked=>{code-input.paste-all();root.validate-id();}}
                     }
                     Rectangle{height:max(68px,code-text.preferred-height + 18px);background:#f2f7e9;border-radius:4px;
-                        code-text:=Label{width:parent.width - 18px;wrap:word-wrap;font-family:"Consolas";text:root.preview-id==""?"Здесь появится полный ID собеседника":root.preview-id;color:#536b3e;}
+                        code-text:=Label{width:parent.width - 18px;wrap:word-wrap;font-family:"Consolas";text:root.preview-id==""?Language.msg-full_contact_id_will_appear_here:root.preview-id;color:#536b3e;}
                     }
-                    Label{text:"При отправке собеседник увидит ваше имя и аватар.";wrap:word-wrap;color:#67745f;}
-                    Button{title:"Отправить запрос";berry:true;clicked=>{root.act("request");}}
+                    Label{text:Language.msg-they_will_see_your_name_and;wrap:word-wrap;color:#67745f;}
+                    Button{title:Language.msg-send_request;berry:true;clicked=>{root.act("request");}}
                 }
 
                 if root.panel=="voice":VerticalLayout{spacing:7px;
-                    Label{text:"Вход · микрофон";font-weight:600;}
+                    Label{text:Language.msg-input_microphone;font-weight:600;}
                     ComboBox{model:root.devices-in;current-index<=>root.input-idx;}
                     Rectangle{height:8px;background:#e4e9d9;border-radius:4px;
                         Rectangle{width:parent.width*root.level/100;x:0px;background:root.level>92?#e96685:#79ac47;border-radius:4px;}
                     }
-                    Button{title:root.testing?"Остановить проверку":"Проверить микрофон · до 30 с";enabled:root.stage==0;clicked=>{root.act("test-mic");}}
-                    Label{text:"Проверка воспроизводит ваш голос локально. Наденьте наушники.";wrap:word-wrap;font-size:12px;}
+                    Button{title:root.testing?Language.msg-stop_test:Language.msg-test_microphone_up_to_30_s;enabled:root.stage==0;clicked=>{root.act("test-mic");}}
+                    Label{text:Language.msg-you_will_hear_yourself_locally_use;wrap:word-wrap;font-size:12px;}
                     HorizontalLayout{spacing:6px;
-                        Label{width:104px;text:"Микрофон";font-size:13px;}
+                        Label{width:104px;text:Language.msg-microphone;font-size:13px;}
                         Slider{minimum:0;maximum:200;value<=>root.gain;}
                         Label{width:46px;text:""+round(root.gain)+"%";horizontal-alignment:right;}
                     }
                     HorizontalLayout{spacing:6px;
-                        Label{width:104px;text:"Порог речи";font-size:13px;}
+                        Label{width:104px;text:Language.msg-voice_threshold;font-size:13px;}
                         Slider{minimum:0;maximum:100;value<=>root.threshold;enabled:!root.auto-vad;}
                         Label{width:46px;text:""+round(root.threshold)+"‰";horizontal-alignment:right;}
                     }
 
-                    Check{caption:"Автоматический порог речи";value<=>root.auto-vad;}
-                    Check{caption:"Автоматическое усиление";value<=>root.agc;}
-                    ComboBox{model:["Шумоподавление · выкл.","Шумоподавление · лёгкое","Шумоподавление · стандарт"];current-index<=>root.noise;enabled:root.quality!=3;}
-                    ComboBox{model:["Эхоподавление · выкл.","Эхоподавление · авто","Эхоподавление · вкл."];current-index<=>root.echo;}
-                    Check{caption:"Говорить при удержании клавиши";value<=>root.push;}
-                    ComboBox{model:["Экономия · 24–32 кбит/с","Стандарт · 40–48 кбит/с","Высокое · 64–80 кбит/с","Музыка · 128–160 кбит/с"];current-index<=>root.quality;}
+                    Check{caption:Language.msg-automatic_voice_threshold;value<=>root.auto-vad;}
+                    Check{caption:Language.msg-automatic_gain;value<=>root.agc;}
+                    ComboBox{model:[Language.msg-noise_reduction_off,Language.msg-noise_reduction_light,Language.msg-noise_reduction_normal];current-index<=>root.noise;enabled:root.quality!=3;}
+                    ComboBox{model:[Language.msg-echo_cancellation_off,Language.msg-echo_cancellation_auto,Language.msg-echo_cancellation_on];current-index<=>root.echo;}
+                    Check{caption:Language.msg-push_to_talk;value<=>root.push;}
+                    ComboBox{model:[Language.msg-economy_24_32_kbps,Language.msg-standard_40_48_kbps,Language.msg-high_64_80_kbps,Language.msg-music_128_160_kbps];current-index<=>root.quality;}
                     Rule{}
-                    if root.quality==3:Label{text:"Музыка отключает порог, автоусиление и очистку шума. Рекомендуются наушники.";wrap:word-wrap;font-size:12px;}
-                    Label{text:"Выход · наушники или динамики";font-weight:600;}
+                    if root.quality==3:Label{text:Language.msg-music_disables_the_voice_threshold_automatic;wrap:word-wrap;font-size:12px;}
+                    Label{text:Language.msg-output_headphones_or_speakers;font-weight:600;}
                     ComboBox{model:root.devices-out;current-index<=>root.output-idx;}
                     HorizontalLayout{spacing:6px;
-                        Label{width:104px;text:"Наушники";font-size:13px;}
+                        Label{width:104px;text:Language.msg-headphones;font-size:13px;}
                         Slider{minimum:0;maximum:200;value<=>root.master;}
                         Label{width:46px;text:""+round(root.master)+"%";horizontal-alignment:right;}
                     }
                     HorizontalLayout{spacing:6px;
-                        Label{width:104px;text:"Уведомления";font-size:13px;}
+                        Label{width:104px;text:Language.msg-notifications;font-size:13px;}
                         Slider{minimum:0;maximum:100;value<=>root.notice-level;}
                         Label{width:46px;text:""+round(root.notice-level)+"%";horizontal-alignment:right;}
                     }
                     HorizontalLayout{spacing:6px;
-                        Label{width:104px;text:"Звонок";font-size:13px;}
+                        Label{width:104px;text:Language.msg-ringtone;font-size:13px;}
                         Slider{minimum:0;maximum:100;value<=>root.ring;}
                         Label{width:46px;text:""+round(root.ring)+"%";horizontal-alignment:right;}
                     }
 
-                    Button{title:"Проверить наушники";clicked=>{root.act("test-out");}}
-                    Button{title:"Горячие клавиши";clicked=>{root.act("shortcuts");}}
-                    Label{text:"Проверка и переход к клавишам сохраняют параметры звука.";font-size:12px;wrap:word-wrap;}
-                    Button{title:"Сохранить";green:true;clicked=>{root.act("save-voice");}}
+                    Button{title:Language.msg-test_headphones;clicked=>{root.act("test-out");}}
+                    Button{title:Language.msg-shortcuts;clicked=>{root.act("shortcuts");}}
+                    Label{text:Language.msg-testing_and_opening_shortcuts_save_the;font-size:12px;wrap:word-wrap;}
+                    Button{title:Language.msg-save;green:true;clicked=>{root.act("save-voice");}}
                 }
                 if root.panel=="keys":VerticalLayout{spacing:6px;
-                    Label{text:"Используйте F1–F11 или Ctrl, Alt, Shift с буквой или цифрой. Пример — Ctrl+Shift+M.";wrap:word-wrap;}
-                    Check{caption:"Действуют и вне PeerTalk";value<=>root.global-keys;}
-                    Label{text:"Микрофон";} Field{value<=>root.key0;}
-                    Label{text:"Входящий звук";} Field{value<=>root.key1;}
-                    Label{text:"Удерживать для речи";} Field{value<=>root.key2;}
-                    Label{text:"Ответить";} Field{value<=>root.key3;}
-                    Label{text:"Завершить";} Field{value<=>root.key4;}
-                    Label{text:"Показать окно";} Field{value<=>root.key5;}
-                    Label{text:"Остановить показ";} Field{value<=>root.key6;}
+                    Label{text:Language.msg-use_f1_f11_or_ctrl_alt;wrap:word-wrap;}
+                    Check{caption:Language.msg-also_active_outside_peertalk;value<=>root.global-keys;}
+                    Label{text:Language.msg-microphone;} Field{value<=>root.key0;}
+                    Label{text:Language.msg-incoming_audio;} Field{value<=>root.key1;}
+                    Label{text:Language.msg-hold_to_talk;} Field{value<=>root.key2;}
+                    Label{text:Language.msg-reply;} Field{value<=>root.key3;}
+                    Label{text:Language.msg-end_call;} Field{value<=>root.key4;}
+                    Label{text:Language.msg-show_window;} Field{value<=>root.key5;}
+                    Label{text:Language.msg-stop_sharing;} Field{value<=>root.key6;}
 
-                    Button{title:"Сохранить";green:true;clicked=>{root.act("save-keys");}}
+                    Button{title:Language.msg-save;green:true;clicked=>{root.act("save-keys");}}
                 }
                 if root.panel=="new-room" || root.panel=="conference" || root.panel=="room-invite" || root.panel=="call-invite":VerticalLayout{spacing:6px;
-                    if root.panel=="new-room":Field{hint:"Название группы";value<=>root.room-name;}
+                    if root.panel=="new-room":Field{hint:Language.msg-group_name;value<=>root.room-name;}
                     if root.panel=="new-room":HorizontalLayout{spacing:8px;
-                        Face{avatar:root.temporary;initial:"Г";dot:false;}
-                        Button{title:"Выбрать фото";clicked=>{root.act("picture");}}
+                        Face{avatar:root.temporary;initial:Language.msg-g;dot:false;}
+                        Button{title:Language.msg-choose_photo;clicked=>{root.act("picture");}}
                     }
-                    Label{text:"До 8 человек вместе с вами. Для полной связи все участники должны добавить друг друга в контакты.";wrap:word-wrap;}
-                    if root.choices.length==0:Label{text:"Нет доступных друзей.";color:#bb3f55;}
+                    Label{text:Language.msg-up_to_8_people_including_you;wrap:word-wrap;}
+                    if root.choices.length==0:Label{text:Language.msg-no_friends_available;color:#bb3f55;}
                     for b in root.choices:Button{title:(b.badge==""?"＋  ":"✓  ")+b.who;green:b.badge!="";clicked=>{root.act("pick/"+b.id);}}
-                    Button{title:root.panel=="new-room"?"Создать":root.panel=="conference"?"Позвонить":"Пригласить";enabled:root.choices.length>0;green:true;clicked=>{root.act("group-apply");}}
+                    Button{title:root.panel=="new-room"?Language.msg-create:root.panel=="conference"?Language.msg-call:Language.msg-invite;enabled:root.choices.length>0;green:true;clicked=>{root.act("group-apply");}}
                 }
                 if root.panel=="room":VerticalLayout{spacing:9px;
                     Label{text:root.roster;wrap:word-wrap;}
-                    if root.owner:Button{title:"Пригласить друзей";clicked=>{root.act("room-invite");}}
-                    Button{title:"Выйти из группы";berry:true;clicked=>{root.act("leave");}}
+                    if root.owner:Button{title:Language.msg-invite_friends;clicked=>{root.act("room-invite");}}
+                    Button{title:Language.msg-leave_group;berry:true;clicked=>{root.act("leave");}}
                 }
                 if root.panel=="room" || root.panel=="key":HorizontalLayout{spacing:5px;
-                    Button{title:root.favorite?"Открепить":"Закрепить";clicked=>{root.act("pin");}}
-                    Button{title:root.quiet?"Вкл. уведомления":"Без уведомлений";clicked=>{root.act("quiet");}}
+                    Button{title:root.favorite?Language.msg-unpin:Language.msg-pin;clicked=>{root.act("pin");}}
+                    Button{title:root.quiet?Language.msg-enable_alerts:Language.msg-mute_alerts;clicked=>{root.act("quiet");}}
                 }
                 if root.panel=="settings":VerticalLayout{spacing:4px;
-                    Check{caption:"Сохранять историю после доставки";value<=>root.keep;}
-                    Check{caption:"Звуки сообщений и звонков";value<=>root.beep;}
-                    Check{caption:"Показывать уведомления";value<=>root.popups;}
-                    Check{caption:"При закрытии сворачивать в трей";value<=>root.tray;}
-                    Check{caption:"Запускать при входе в Windows";value<=>root.autorun;}
+                    Check{caption:Language.msg-keep_history_after_delivery;value<=>root.keep;}
+                    Check{caption:Language.msg-message_and_call_sounds;value<=>root.beep;}
+                    Check{caption:Language.msg-show_notifications;value<=>root.popups;}
+                    Check{caption:Language.msg-close_to_tray;value<=>root.tray;}
+                    Check{caption:Language.msg-start_at_login;value<=>root.autorun;}
                     Rule{}
-                    Check{caption:"Обнаружение устройств в локальной сети";value<=>root.lan;}
-                    Check{caption:"Только локальная сеть";value<=>root.local;}
-                    if !root.local:Check{caption:"Только прямое соединение";value<=>root.direct;}
-                    if !root.local:Check{caption:"Распределённый поиск DHT";value<=>root.dht;}
-                    if root.direct && !root.local:Label{wrap:word-wrap;font-size:13px;color:#6a774d;text:"Relay выключен. Публичные адреса могут публиковаться для поиска. При строгом NAT прямой путь может быть недоступен.";}
-                    if !root.local && !root.direct:Field{hint:"Свой relay · https://…";value<=>root.relay;}
-                    if !root.local:Field{hint:"Свой Pkarr discovery · https://…/pkarr";value<=>root.discovery;}
-                    Label{text:"Очередь хранится до доставки. Сеть и история изменятся после перезапуска.";wrap:word-wrap;font-size:13px;color:#647558;}
+                    Check{caption:Language.msg-discover_devices_on_this_network;value<=>root.lan;}
+                    Check{caption:Language.msg-local_network_only;value<=>root.local;}
+                    if !root.local:Check{caption:Language.msg-direct_connections_only;value<=>root.direct;}
+                    if !root.local:Check{caption:Language.msg-distributed_search_dht;value<=>root.dht;}
+                    if root.direct && !root.local:Label{wrap:word-wrap;font-size:13px;color:#6a774d;text:Language.msg-relay_off_public_addresses_may_be;}
+                    if !root.local && !root.direct:Field{hint:Language.msg-custom_relay_https;value<=>root.relay;}
+                    if !root.local:Field{hint:Language.msg-custom_pkarr_discovery_https_pkarr;value<=>root.discovery;}
+                    Label{text:Language.msg-messages_stay_queued_until_delivered_restart;wrap:word-wrap;font-size:13px;color:#647558;}
                     Rectangle{height:6px;}
-                    Button{title:"Сохранить";green:true;clicked=>{root.act("apply");}}
+                    HorizontalLayout{spacing:6px;
+                        Button{title:"English / Русский";clicked=>{root.act("language");}}
+                        Button{title:Language.msg-save;green:true;clicked=>{root.act("apply");}}
+                    }
                 }
                 if root.panel=="profiles":VerticalLayout{spacing:10px;
-                    Label{text:"Сейчас · "+root.mini-id;font-weight:600;}
-                    Label{text:"Новый профиль получит отдельный ID и пустой список чатов. Прежние данные останутся на устройстве.";wrap:word-wrap;}
-                    Button{title:"Создать отдельный профиль";green:true;clicked=>{root.act("new-profile");}}
-                    Label{text:"Выберите сохранённый профиль для следующего запуска. PeerTalk закроется.";wrap:word-wrap;}
+                    Label{text:Language.msg-current+root.mini-id;font-weight:600;}
+                    Label{text:Language.msg-a_new_profile_starts_with_a;wrap:word-wrap;}
+                    Button{title:Language.msg-create_separate_profile;green:true;clicked=>{root.act("new-profile");}}
+                    Label{text:Language.msg-select_a_saved_profile_for_next;wrap:word-wrap;}
                     for p in root.profiles:Button{title:p.who;clicked=>{root.act("switch/"+p.id);}}
                 }
                 if root.panel=="profile":VerticalLayout{spacing:12px;
-                    ComboBox{model:["В сети","Не беспокоить","Не в сети · отключить связь"];current-index<=>root.presence;}
+                    ComboBox{model:[Language.msg-online,Language.msg-do_not_disturb,Language.msg-offline_disconnect];current-index<=>root.presence;}
                     VerticalLayout {spacing:7px;
                         Face{cross-axis-self-alignment:center;avatar:root.temporary;me:true;dot:false;width:64px;height:64px;}
-                        Button{title:"Выбрать фото";clicked=>{root.act("picture");}}
-                        Button{title:"Сбросить";clicked=>{root.act("resetpic");}}
+                        Button{title:Language.msg-choose_photo;clicked=>{root.act("picture");}}
+                        Button{title:Language.msg-reset;clicked=>{root.act("resetpic");}}
                     }
-                    Label{text:"Отображаемое имя";font-weight:600;}
+                    Label{text:Language.msg-display_name;font-weight:600;}
                     Field{initial-focus:true;value<=>root.nick;enter=>{root.act("save");}}
-                    Button{title:"Сохранить профиль";green:true;clicked=>{root.act("save");}}
-                    Button{title:"Экспорт и импорт профиля";clicked=>{root.act("backup");}}
+                    Button{title:Language.msg-save_profile;green:true;clicked=>{root.act("save");}}
+                    Button{title:Language.msg-export_and_import_profile;clicked=>{root.act("backup");}}
                 }
                 if root.panel=="backup":VerticalLayout{spacing:12px;
-                    Label{text:"В копию входят ключ, имя и аватар. Импорт восстановит тот же ID. Используйте его на одном устройстве. Старый профиль сохранится на компьютере.";wrap:word-wrap;}
-                    Field{initial-focus:true;value<=>root.pass;secret:true;hint:"Пароль · не менее 12 символов";}
-                    Label{text:"Сохраните пароль отдельно. Восстановить его через PeerTalk невозможно.";wrap:word-wrap;color:#738366;}
+                    Label{text:Language.msg-a_backup_contains_your_key_name;wrap:word-wrap;}
+                    Field{initial-focus:true;value<=>root.pass;secret:true;hint:Language.msg-password_at_least_12_characters;}
+                    Label{text:Language.msg-keep_your_password_somewhere_safe_peertalk;wrap:word-wrap;color:#738366;}
                     VerticalLayout {spacing:7px;
-                        Button{enabled:root.busy=="";title:"Сохранить копию";green:true;clicked=>{root.act("export");}}
-                        Button{enabled:root.busy=="";title:"Импортировать";clicked=>{root.act("import");}}
+                        Button{enabled:root.busy=="";title:Language.msg-save_backup;green:true;clicked=>{root.act("export");}}
+                        Button{enabled:root.busy=="";title:Language.msg-import;clicked=>{root.act("import");}}
                     }
                 }
                 if root.panel=="id" || root.panel=="key":VerticalLayout{spacing:10px;
-                    Label{text:root.panel=="id"?"Ваш идентификатор":root.peer.who;font-weight:600;wrap:word-wrap;}
+                    Label{text:root.panel=="id"?Language.msg-your_id:root.peer.who;font-weight:600;wrap:word-wrap;}
                     Label{text:root.panel=="id"?root.my-id:root.peer.id;wrap:word-wrap;font-family:"Consolas";color:#57703c;}
-                    Button{title:root.panel=="id"?"Скопировать мой ID":"Скопировать ID контакта";icon:@image-url("copy.svg");green:true;clicked=>{root.act(root.panel=="id"?"copy":"copy-peer");}}
-                    if root.panel=="id":Button{title:"Профили";clicked=>{root.act("profiles");}}
-                    if root.panel=="id":Button{title:"Скопировать приглашение";clicked=>{root.act("invite");}}
-                    if root.panel=="id":Label{wrap:word-wrap;font-size:13px;color:#697a57;text:"Приглашение содержит IP-адреса и порты. Действует 1 час. Передавайте его только собеседнику.";}
-                    if root.panel=="key":Label{wrap:word-wrap;text:"Имя в профиле · "+root.remote-name;}
-                    if root.panel=="key":Field{hint:"Локальное имя";value<=>root.alias;enter=>{root.act("verify");}}
-                    Label{text:"Отпечаток ключа";font-weight:600;}
+                    Button{title:root.panel=="id"?Language.msg-copy_my_id:Language.msg-copy_contact_id;icon:@image-url("copy.svg");green:true;clicked=>{root.act(root.panel=="id"?"copy":"copy-peer");}}
+                    if root.panel=="id":Button{title:Language.msg-profiles;clicked=>{root.act("profiles");}}
+                    if root.panel=="id":Button{title:Language.msg-copy_invitation;clicked=>{root.act("invite");}}
+                    if root.panel=="id":Label{wrap:word-wrap;font-size:13px;color:#697a57;text:Language.msg-this_invitation_contains_ip_addresses_and;}
+                    if root.panel=="key":Label{wrap:word-wrap;text:Language.msg-profile_name+root.remote-name;}
+                    if root.panel=="key":Field{hint:Language.msg-local_name;value<=>root.alias;enter=>{root.act("verify");}}
+                    Label{text:Language.msg-key_fingerprint;font-weight:600;}
                     Label{text:root.fingerprint;font-family:"Consolas";wrap:word-wrap;}
-                    Label{text:"Сравните отпечатки по другому каналу связи, прежде чем обмениваться личными данными.";wrap:word-wrap;color:#6c7c60;}
-                    if root.panel=="key":Check{caption:"Я сверил отпечаток";value<=>root.verified;}
+                    Label{text:Language.msg-compare_fingerprints_through_another_channel_before;wrap:word-wrap;color:#6c7c60;}
+                    if root.panel=="key":Check{caption:Language.msg-i_verified_the_fingerprint;value<=>root.verified;}
                     if root.panel=="key":VerticalLayout {spacing:6px;
-                        Button{title:"Сохранить";clicked=>{root.act("verify");}}
-                        Button{title:"Удалить контакт";clicked=>{root.act("remove");}}
-                        Button{title:"Очистить чат";clicked=>{root.act("clear");}}
-                        Button{title:root.peer.status==3?"Разблокировать":"Заблокировать";clicked=>{root.act("block");}}
+                        Button{title:Language.msg-save;clicked=>{root.act("verify");}}
+                        Button{title:Language.msg-remove_contact;clicked=>{root.act("remove");}}
+                        Button{title:Language.msg-clear_chat;clicked=>{root.act("clear");}}
+                        Button{title:root.peer.status==3?Language.msg-unblock:Language.msg-block;clicked=>{root.act("block");}}
                     }
                 }
                 if root.panel=="about":VerticalLayout{spacing:11px;
-                    Button{title:"Проверить файл обновления";clicked=>{root.act("verify-package");}}
+                    Button{title:Language.msg-verify_update_file;clicked=>{root.act("verify-package");}}
                     Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:75px;height:75px;}
-                    Label{wrap:word-wrap;text:"PeerTalk 0.4.1  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
-                    Label{text:"Переписка и звонки идут через зашифрованное соединение между устройствами. Для доставки оба приложения должны быть открыты.";wrap:word-wrap;}
-                    Label{text:"При прямой связи собеседнику виден ваш IP. Службы поиска и ретрансляторы видят сетевые метаданные. Локальный поиск публикует ID в вашей сети.";wrap:word-wrap;color:#68765c;}
-                    Button{title:"Настройки сети";clicked=>{root.act("settings");}}
+                    Label{wrap:word-wrap;text:"PeerTalk 0.5.0-beta.1  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
+                    Label{text:Language.msg-messages_and_calls_use_an_encrypted;wrap:word-wrap;}
+                    Label{text:Language.msg-direct_connections_reveal_your_ip_to;wrap:word-wrap;color:#68765c;}
+                    Button{title:Language.msg-network_settings;clicked=>{root.act("settings");}}
                 }
                 if root.panel=="actions":VerticalLayout{spacing:8px;
-                    Button{title:"Ответить";clicked=>{root.act("reply-one");}}
-                    Button{title:"Скопировать текст";clicked=>{root.act("copy-one");}}
-                    if root.action-retry:Button{title:"Отправить повторно";clicked=>{root.act("retry-one");}}
-                    if root.action-cancel:Button{title:"Отменить передачу";clicked=>{root.act("cancel-file-one");}}
-                    if root.action-edit:Button{title:"Изменить";clicked=>{root.act("edit-one");}}
-                    if root.action-delete:Button{title:"Удалить у обоих";clicked=>{root.act("delete-one");}}
+                    Button{title:Language.msg-reply;clicked=>{root.act("reply-one");}}
+                    Button{title:Language.msg-copy_text;clicked=>{root.act("copy-one");}}
+                    if root.action-retry:Button{title:Language.msg-retry_sending;clicked=>{root.act("retry-one");}}
+                    if root.action-cancel:Button{title:Language.msg-cancel_transfer;clicked=>{root.act("cancel-file-one");}}
+                    if root.action-edit:Button{title:Language.msg-edit;clicked=>{root.act("edit-one");}}
+                    if root.action-delete:Button{title:Language.msg-delete_for_both;clicked=>{root.act("delete-one");}}
                 }
             }
         }
     }
     }
     if root.has-drop:Rectangle{background:#e5f5ccdf;border-color:#7d9f4b;border-width:3px;
-        Label{text:"Отпустите файл для отправки";horizontal-alignment:center;font-size:19px;font-weight:600;}
+        Label{text:Language.msg-drop_file_to_send;horizontal-alignment:center;font-size:19px;font-weight:600;}
     }
     if root.note!="":Rectangle{width:min(540px,parent.width - 40px);height:max(42px,notice.preferred-height + 18px);y:root.ready && root.panel==""?max(4px,root.height - self.height - (root.tall?152px:105px)):parent.height - self.height - 38px;background:#3c512ef7;border-radius:6px;
         notice:=Text{width:parent.width - 24px;text:root.note;color:white;wrap:word-wrap;horizontal-alignment:center;vertical-alignment:center;}

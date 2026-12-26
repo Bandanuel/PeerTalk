@@ -1,6 +1,9 @@
 //! Release engineering tool, never compiled into the app.
 //! sign init KEY_DIR or sign publish KEY_DIR DISTRIBUTION_DIR
 #![allow(dead_code)]
+#[macro_use]
+#[path = "../src/i18n.rs"]
+mod i18n;
 #[path = "../src/vault.rs"]
 mod vault;
 use anyhow::{Result, ensure};
@@ -31,7 +34,7 @@ fn main() -> Result<()> {
     let mut names = vec!["PeerTalk.exe", "PeerTalk-Setup.exe", "PeerTalk-Source.zip"];
     for extra in [
         "PeerTalk-x86_64.AppImage",
-        "peertalk_0.4.1_amd64.deb",
+        "peertalk_0.5.0~beta.1_amd64.deb",
         "PeerTalk-ARM64-test.apk",
     ] {
         if out.join(extra).is_file() {

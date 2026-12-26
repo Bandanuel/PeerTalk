@@ -41,7 +41,7 @@ impl Routing {
         *self.ready.lock().unwrap() = false;
         self.checks.lock().unwrap().clear();
         *self.bootstrap_dns.lock().unwrap() = None;
-        *self.probe.lock().unwrap() = "остановлены";
+        *self.probe.lock().unwrap() = crate::i18n::t("stopped");
     }
     fn modify(&self, id: &str, f: impl FnOnce(&mut Attempt)) {
         let mut map = self.attempts.lock().unwrap();
@@ -69,29 +69,31 @@ impl Routing {
             a.fails = 0;
             a.due = Some(Instant::now() + Duration::from_secs(35));
             if !a.check.is_empty() {
-                a.check = "Получен ответ на согласование";
+                a.check = crate::i18n::t("negotiation_response_received");
             }
         })
     }
     pub(super) fn sent(&self, id: &str) {
-        self.modify(id, |a| a.phase = "Запрос отправлен · ждём получения");
+        self.modify(id, |a| {
+            a.phase = crate::i18n::t("request_sent_waiting_for_receipt")
+        });
     }
     pub(super) fn pong(&self, id: &str) {
         self.modify(id, |a| {
-            if a.check == "Ожидание ответа TLS" {
-                a.check = "Ответ получен по TCP/TLS";
+            if a.check == crate::i18n::t("waiting_for_tls_response") {
+                a.check = crate::i18n::t("response_over_tcp_tls");
             }
         })
     }
     pub(super) fn lost(&self, id: &str) {
         self.modify(id, |a| {
-            a.phase = "Восстановление связи";
+            a.phase = crate::i18n::t("reconnecting_2");
             a.due = Some(Instant::now() + Duration::from_secs(1));
         })
     }
     pub(super) fn incompatible(&self, id: &str) {
         self.modify(id, |a| {
-            a.error = "Нужна версия 0.2 или новее на обоих ПК";
+            a.error = crate::i18n::t("both_pcs_need_version_0_2");
             a.phase = "";
             a.fails = 5;
             a.due = Some(Instant::now() + Duration::from_secs(120));
@@ -104,7 +106,7 @@ impl Routing {
             a.fails = a.fails.saturating_add(1);
             a.due = Some(Instant::now() + backoff(a.fails, random::<1>()[0]));
             if !a.check.is_empty() {
-                a.check = "Нет ответа от собеседника";
+                a.check = crate::i18n::t("no_response_from_peer");
             }
         })
     }
@@ -178,16 +180,16 @@ impl Core {
     pub fn route(&self, id: &str) -> &'static str {
         if let Some(l) = self.online(id) {
             if is_direct(&l.conn) {
-                "Прямое соединение · QUIC"
+                crate::i18n::t("direct_connection_quic")
             } else if l.conn.paths().iter().any(|p| p.is_selected() && !p.is_ip()) {
-                "Защищённая связь через relay"
+                crate::i18n::t("encrypted_connection_via_relay")
             } else {
-                "Выбор маршрута"
+                crate::i18n::t("choosing_route")
             }
         } else if self.tcp.lock().unwrap().contains_key(id) {
-            "Прямое соединение · TCP/TLS"
+            crate::i18n::t("direct_connection_tcp_tls")
         } else {
-            "Нет соединения"
+            crate::i18n::t("no_connection")
         }
     }
     pub fn peer_status(&self, id: &str) -> &'static str {
@@ -203,7 +205,7 @@ impl Core {
                 return a.error;
             }
         }
-        "Ожидание подключения"
+        crate::i18n::t("waiting_for_connection")
     }
     pub fn invite(&self) -> Result<String> {
         let mut hints = self
@@ -212,23 +214,30 @@ impl Core {
             .lock()
             .unwrap()
             .clone()
-            .context("Сеть ещё запускается.")?;
+            .context(crate::i18n::t("network_still_starting"))?;
         hints.until = chrono::Utc::now().timestamp() + 3600;
         invitation(&self.db().keys.secret, hints)
     }
     pub fn check(&self, id: &str) -> Result<()> {
-        ensure!(!id.is_empty(), "Сначала выберите собеседника.");
+        ensure!(!id.is_empty(), crate::i18n::t("select_a_contact_first"));
         ensure!(
             self.db().status(id).is_some_and(Status::consent),
-            "Проверить связь можно после отправки или принятия запроса."
+            crate::i18n::t("send_or_accept_a_request_before")
         );
         {
             let mut checks = self.routing.checks.lock().unwrap();
-            ensure!(!checks.contains_key(id), "Проверка уже идёт.");
-            ensure!(checks.len() < 8, "Дождитесь завершения проверок.");
+            ensure!(
+                !checks.contains_key(id),
+                crate::i18n::t("check_already_running")
+            );
+            ensure!(
+                checks.len() < 8,
+                crate::i18n::t("wait_for_checks_to_finish")
+            );
             checks.insert(id.into(), false);
         }
-        self.routing.modify(id, |a| a.check = "Проверяем маршруты…");
+        self.routing
+            .modify(id, |a| a.check = crate::i18n::t("checking_routes"));
         self.dial.notify_one();
         Ok(())
     }
@@ -239,17 +248,17 @@ impl Core {
         let listener = addr.as_ref().is_some_and(|r| !r.tcp.is_empty());
         drop(addr);
         let lan = if self.mode.lan {
-            "mDNS включён"
+            crate::i18n::t("mdns_enabled")
         } else {
-            "mDNS выключен"
+            crate::i18n::t("mdns_disabled")
         };
         let state = self.network.lock().unwrap().clone();
         let dht = if self.mode.lan_only || !self.mode.dht {
-            "выключен"
+            crate::i18n::t("disabled")
         } else if self.routing.dht.lock().unwrap().is_some() {
-            "поиск включён"
+            crate::i18n::t("discovery_enabled")
         } else {
-            "не запущен"
+            crate::i18n::t("not_running")
         };
         let messages = db
             .contacts
@@ -257,27 +266,32 @@ impl Core {
             .filter_map(|id| db.count(id, true, 0).ok())
             .sum::<usize>();
         let pending = db.contacts.values().filter(|x| x.sync.outstanding).count();
-        let mut s = format!(
-            "PeerTalk {} · {} · протокол 3 / 2\nЛокальные адреса и маршруты UDP — {count} · {lan}\nTCP/TLS — {}\nDHT — {dht} · bootstrap — {}\nСетевые пробы — {}\n{}\nВ очереди · сообщений {messages}, операций с контактами {pending}",
+        let mut s = tf!(
+            "peertalk_protocol_3_2_nlocal_addresses",
+            count,
+            lan,
+            dht,
+            messages,
+            pending,
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             if listener {
-                "приём включён"
+                crate::i18n::t("listening")
             } else {
-                "нет адреса"
+                crate::i18n::t("no_address")
             },
             *self.routing.bootstrap.lock().unwrap(),
             *self.routing.probe.lock().unwrap(),
             state
         );
         if let Some(n) = *self.routing.bootstrap_dns.lock().unwrap() {
-            s.push_str(&format!("\nDNS начальных узлов DHT · {n} из 4"));
+            s.push_str(&tf!("ndht_bootstrap_dns_n_of_4", n));
         }
         if let Some(x) = db.contacts.get(id) {
             let seen = chrono::DateTime::from_timestamp(x.sync.last_seen, 0)
                 .filter(|d| d.timestamp() > 0)
                 .map(|v| v.format("%FT%TZ").to_string())
-                .unwrap_or_else(|| "ещё не было".into());
+                .unwrap_or_else(|| crate::i18n::t("never").into());
             let status = self.peer_status(id);
             let connected = self.connected(id);
             let m = self.routing.attempts.lock().unwrap();
@@ -285,15 +299,13 @@ impl Core {
                 .get(id)
                 .and_then(|a| a.due)
                 .filter(|_| !connected && (x.status.consent() || x.sync.outstanding))
-                .map(|t| {
-                    format!(
-                        "{} с",
-                        t.saturating_duration_since(Instant::now()).as_secs()
-                    )
-                })
+                .map(|t| tf!("s_2", t.saturating_duration_since(Instant::now()).as_secs()))
                 .unwrap_or_else(|| "—".into());
-            s.push_str(&format!(
-                "\nСобеседник · {status}\nПоследняя связь · {seen}\nСледующая попытка · {next}"
+            s.push_str(&tf!(
+                "npeer_status_nlast_connection_seen_nnext",
+                status,
+                seen,
+                next
             ));
             if let Some(a) = m.get(id) {
                 for v in [a.lookup, a.error, a.check] {
@@ -305,14 +317,14 @@ impl Core {
             }
         }
         if self.mode.direct_only || self.mode.lan_only {
-            s.push_str("\nРетрансляция выключена. Если прямой путь недоступен, обменяйтесь свежими приглашениями.");
+            s.push_str(crate::i18n::t("nrelay_disabled_if_direct_connection_fails"));
         }
-        s.push_str("\nСлужба relay и связь с другом проверяются отдельно.");
+        s.push_str(crate::i18n::t("nrelay_and_peer_connections_are_checked"));
         if !id.is_empty() && self.connected(id) && !self.voice_path(id) {
-            s.push_str("\nПереписка доступна, звонок недоступен");
+            s.push_str(crate::i18n::t("nchat_available_calls_unavailable"));
         }
-        s.push_str(&format!(
-            "\nСобытия UTC · {}\n{}",
+        s.push_str(&tf!(
+            "nutc_events_n",
             chrono::Utc::now().format("%FT%TZ"),
             self.timeline(id)
         ));
@@ -369,8 +381,8 @@ impl Core {
 }
 pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
     *c.routing.ready.lock().unwrap() = true;
-    *c.routing.bootstrap.lock().unwrap() = "нет данных";
-    *c.routing.probe.lock().unwrap() = "нет данных";
+    *c.routing.bootstrap.lock().unwrap() = crate::i18n::t("no_data");
+    *c.routing.probe.lock().unwrap() = crate::i18n::t("no_data");
     let ports = if forced {
         vec![]
     } else {
@@ -425,10 +437,10 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                 .collect();
             if let Some(r) = report.get() {
                 *c.routing.probe.lock().unwrap() = match (r.udp_v4, r.udp_v6) {
-                    (true, true) => "UDP v4 и v6",
+                    (true, true) => crate::i18n::t("udp_v4_and_v6"),
                     (false, true) => "UDP v6",
                     (true, false) => "UDP v4",
-                    _ => "UDP не подтверждён",
+                    _ => crate::i18n::t("udp_unconfirmed"),
                 };
                 for a in [
                     r.global_v4.map(SocketAddr::V4),
@@ -494,9 +506,9 @@ async fn inspect(c: Shared, e: Endpoint, id: String) {
         );
         c.routing.modify(&id, |a| {
             a.lookup = if found {
-                "Поиск по ID · адрес найден"
+                crate::i18n::t("id_lookup_address_found")
             } else {
-                "Поиск по ID · нет ответа за 6 с"
+                crate::i18n::t("id_lookup_no_reply_in_6")
             }
         });
     }
@@ -520,9 +532,9 @@ async fn inspect(c: Shared, e: Endpoint, id: String) {
         if let Some(mut stream) = dht.resolve(pk) {
             let answer = timeout(Duration::from_secs(5), stream.next()).await;
             *c.routing.bootstrap.lock().unwrap() = if matches!(answer, Ok(Some(Ok(_)))) {
-                "получена подписанная запись DHT"
+                crate::i18n::t("signed_dht_record_received")
             } else {
-                "не подтверждён"
+                crate::i18n::t("unconfirmed")
             };
         }
     }
@@ -542,9 +554,9 @@ async fn inspect(c: Shared, e: Endpoint, id: String) {
         );
         c.routing.modify(&id, |a| {
             a.check = if ok {
-                "Ответ на проверку получен"
+                crate::i18n::t("probe_reply_received")
             } else {
-                "Нет ответа на проверку"
+                crate::i18n::t("no_probe_reply")
             }
         });
         if !ok
@@ -555,12 +567,14 @@ async fn inspect(c: Shared, e: Endpoint, id: String) {
             c.wake(&id);
         }
     } else if c.connected(&id) {
-        c.routing.modify(&id, |a| a.check = "Ожидание ответа TLS");
+        c.routing.modify(&id, |a| {
+            a.check = crate::i18n::t("waiting_for_tls_response")
+        });
         c.wake(&id);
     } else {
         c.routing.expedite(&id);
         c.routing
-            .modify(&id, |a| a.check = "Проверяем подключение…");
+            .modify(&id, |a| a.check = crate::i18n::t("checking_connection_2"));
         c.dial.notify_one();
     }
     c.routing.checks.lock().unwrap().remove(&id);
@@ -644,7 +658,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 a.phase = if upgrade {
                     ""
                 } else {
-                    "Подключение…"
+                    crate::i18n::t("connecting")
                 };
                 a.due = None;
             });
@@ -722,7 +736,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     };
                     c.trace(&id, "QUIC_START");
                     let link = pending.await?;
-                    ensure!(link.remote_id() == pk, "Ключ не совпал");
+                    ensure!(link.remote_id() == pk, crate::i18n::t("key_mismatch"));
                     Ok::<_, anyhow::Error>(link)
                 };
                 let has_tcp = !alt.is_empty();
@@ -743,7 +757,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         }
                     }
                     c.trace(&id, "TCP_TLS_FAILED");
-                    Err(anyhow!("TCP недоступен"))
+                    Err(anyhow!(crate::i18n::t("tcp_unavailable")))
                 };
                 // Keep TCP available when QUIC authenticates but PeerTalk
                 // negotiation fails. A pending contact is a valid response.
@@ -824,9 +838,9 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     c.routing.failed(
                         &id,
                         if direct {
-                            "Прямой путь не найден"
+                            crate::i18n::t("direct_path_not_found")
                         } else {
-                            "Собеседник недоступен"
+                            crate::i18n::t("peer_unavailable")
                         },
                     );
                 }
@@ -929,7 +943,7 @@ mod tests {
             crate::mobile::call(&a, "check-call", &bid, "")
                 .unwrap_err()
                 .to_string()
-                == crate::sound::TEXT_ONLY
+                == crate::sound::text_only()
         );
         ensure!(crate::mobile::call(&a, "call", &bid, "").is_err() && a.sound.info().is_none());
         client.close().await;

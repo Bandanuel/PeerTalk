@@ -67,7 +67,7 @@ impl Db {
     pub fn write_room(&mut self, id: &str, r: Room) -> Result<()> {
         ensure!(
             self.rooms.contains_key(id) || self.rooms.len() < 48,
-            "Лимит групп"
+            crate::i18n::t("group_limit")
         );
         self.put(id, &r)?;
         self.rooms.insert(id.into(), r);
@@ -76,7 +76,7 @@ impl Db {
     pub fn new_room(&mut self, name: String, avatar: String, peers: Vec<String>) -> Result<String> {
         ensure!(
             valid_name(&name) && !peers.is_empty(),
-            "Укажите название и выберите друзей."
+            crate::i18n::t("enter_a_name_and_select_friends")
         );
         let me = display(self.id());
         let id = format!("g-{}", uid());
@@ -92,18 +92,22 @@ impl Db {
         for p in peers {
             ensure!(
                 self.status(&p) == Some(Status::Friend),
-                "Выберите подтверждённый контакт."
+                crate::i18n::t("choose_a_confirmed_contact")
             );
             r.members.insert(p);
         }
-        ensure!(r.members.len() <= 8, "До восьми участников");
+        ensure!(r.members.len() <= 8, crate::i18n::t("up_to_eight_members"));
         self.write_room(&id, r)?;
         Ok(id)
     }
     pub fn room_action(&mut self, id: &str, action: &str, who: &str) -> Result<()> {
         let me = display(self.id());
-        let mut r = self.rooms.get(id).context("Нет группы")?.clone();
-        ensure!(!r.left.contains(&me), "Вы покинули группу");
+        let mut r = self
+            .rooms
+            .get(id)
+            .context(crate::i18n::t("no_group"))?
+            .clone();
+        ensure!(!r.left.contains(&me), crate::i18n::t("you_left_this_group"));
         match action {
             "join" => {
                 r.joined.insert(me);
@@ -118,11 +122,11 @@ impl Db {
                         && self.status(who) == Some(Status::Friend)
                         && r.members.len() < 8
                         && r.members.insert(who.into()),
-                    "Приглашение недоступно"
+                    crate::i18n::t("invitation_unavailable")
                 );
                 r.revision += 1;
             }
-            _ => anyhow::bail!("Неизвестное действие"),
+            _ => anyhow::bail!(crate::i18n::t("unknown_action")),
         }
         self.write_room(id, r)
     }
@@ -131,7 +135,7 @@ impl Db {
             self.status(peer) == Some(Status::Friend)
                 && ad.id.strip_prefix("g-").is_some_and(valid_uid)
                 && ad.state <= 2,
-            "Недопустимая группа"
+            crate::i18n::t("invalid_group")
         );
         let me = display(self.id());
         let old = self.rooms.get(&ad.id);
@@ -145,8 +149,10 @@ impl Db {
                     && members.len() <= 8
                     && members.contains(peer)
                     && members.contains(&me)
-                    && members.iter().all(|k| parse(k).is_ok()),
-                "Неверный состав группы"
+                    && members
+                        .iter()
+                        .all(|k| parse(k).is_ok_and(|pk| display(pk) == *k)),
+                crate::i18n::t("invalid_membership")
             );
             if old.is_none()
                 && (self.rooms.len() >= 48
@@ -161,10 +167,13 @@ impl Db {
             }
             ensure!(
                 old.is_none() || r.owner == peer,
-                "Изменение владельца запрещено"
+                crate::i18n::t("cannot_change_group_owner")
             );
             if ad.revision > r.revision {
-                ensure!(r.members.is_subset(members), "Недопустимая ревизия");
+                ensure!(
+                    r.members.is_subset(members),
+                    crate::i18n::t("invalid_revision")
+                );
                 r.name = name.clone();
                 r.avatar = avatar.clone();
                 r.owner = peer.into();

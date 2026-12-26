@@ -31,10 +31,13 @@ pub fn jpg(rgb: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 pub fn read_jpg(bytes: &[u8]) -> Result<Vec<u8>> {
-    ensure!(bytes.len() <= MAX, "Лимит кадра");
+    ensure!(bytes.len() <= MAX, crate::i18n::t("frame_limit"));
     let d =
         ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg).into_decoder()?;
-    ensure!(d.dimensions() == (W, H), "Неверный размер кадра");
+    ensure!(
+        d.dimensions() == (W, H),
+        crate::i18n::t("invalid_frame_size_2")
+    );
     Ok(image::DynamicImage::from_decoder(d)?.into_rgb8().into_raw())
 }
 #[cfg(not(windows))]
@@ -42,7 +45,9 @@ pub fn camera(c: Shared, _: String, _: [u8; 8], _: Connection, _: tokio::runtime
     c.sound
         .camera
         .store(false, std::sync::atomic::Ordering::Relaxed);
-    c.notice("Камера отправителя недоступна на этой платформе. Голосовой вызов продолжается.")
+    c.notice(crate::i18n::t(
+        "camera_transmission_unavailable_on_this_platform",
+    ))
 }
 #[cfg(windows)]
 pub fn camera(
@@ -52,43 +57,92 @@ pub fn camera(
     conn: Connection,
     handle: tokio::runtime::Handle,
 ) {
-    let _=std::thread::Builder::new().name("video".into()).spawn(move||{
-  if unsafe{RoInitialize(RO_INIT_MULTITHREADED)}.is_err(){c.notice("Камера недоступна");return}
-  let result=(||->Result<()>{
-   let m=MediaCapture::new()?;let settings=MediaCaptureInitializationSettings::new()?;
-   settings.SetStreamingCaptureMode(StreamingCaptureMode::Video)?;
-   settings.SetMemoryPreference(MediaCaptureMemoryPreference::Cpu)?;
-   settings.SetSharingMode(MediaCaptureSharingMode::SharedReadOnly)?;
-   m.InitializeWithSettingsAsync(&settings)?.join()?;
-   let source=m.FrameSources()?.into_iter().filter_map(|pair|pair.Value().ok()).find(|x|x.Info().and_then(|i|i.SourceKind()).ok()==Some(MediaFrameSourceKind::Color)).context("Нет камеры")?;
-   let reader=m.CreateFrameReaderWithSubtypeAndSizeAsync(&source,&MediaEncodingSubtypes::Bgra8()?,BitmapSize{Width:W,Height:H})?.join()?;
-   ensure!(reader.StartAsync()?.join()?==MediaFrameReaderStartStatus::Success,"Ошибка камеры");
-   let buf=Buffer::Create(W*H*4)?;let mut data=vec![0;(W*H*4)as usize];
-   while c.sound.video_allowed(&id,&nonce)&&c.sound.camera.load(std::sync::atomic::Ordering::Relaxed)&&conn.close_reason().is_none(){
-    std::thread::sleep(Duration::from_millis(100));
-    let Ok(frame)=reader.TryAcquireLatestFrame() else{continue};
-    let bitmap=frame.VideoMediaFrame()?.SoftwareBitmap()?;
-    bitmap.CopyToBuffer(&buf)?;
-    DataReader::FromBuffer(&buf)?.ReadBytes(&mut data)?;
-    bitmap.Close()?;frame.Close()?;
-    let mut rgb=Vec::with_capacity((W*H*3)as usize);
-    for pixel in data.as_chunks::<4>().0{rgb.extend([pixel[2],pixel[1],pixel[0]]);}
-    let jpeg=jpg(&rgb)?;
-    if jpeg.len()>MAX||!c.sound.camera.load(std::sync::atomic::Ordering::Relaxed)||!c.sound.video_allowed(&id,&nonce){continue}
-    handle.block_on(async{
-     tokio::time::timeout(Duration::from_secs(2),async{
-      let mut stream=conn.open_uni().await?;
-      stream.set_priority(-5)?;
-      stream.write_all(&nonce).await?;stream.write_all(&jpeg).await?;stream.finish()?;
-      let _=stream.stopped().await;Ok::<_,anyhow::Error>(())
-     }).await?
-    })?;
-   }
-   reader.StopAsync()?.join()?;reader.Close()?;m.Close()?;Ok(())
-  })();
-  unsafe{RoUninitialize()}
-  if result.is_err() && c.sound.video_allowed(&id,&nonce){c.notice("Нет видеопотока. Проверьте камеру и разрешения Windows. Звук остаётся включён.")}
- });
+    let _ = std::thread::Builder::new()
+        .name("video".into())
+        .spawn(move || {
+            if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
+                c.notice(crate::i18n::t("camera_unavailable"));
+                return;
+            }
+            let result = (|| -> Result<()> {
+                let m = MediaCapture::new()?;
+                let settings = MediaCaptureInitializationSettings::new()?;
+                settings.SetStreamingCaptureMode(StreamingCaptureMode::Video)?;
+                settings.SetMemoryPreference(MediaCaptureMemoryPreference::Cpu)?;
+                settings.SetSharingMode(MediaCaptureSharingMode::SharedReadOnly)?;
+                m.InitializeWithSettingsAsync(&settings)?.join()?;
+                let source = m
+                    .FrameSources()?
+                    .into_iter()
+                    .filter_map(|pair| pair.Value().ok())
+                    .find(|x| {
+                        x.Info().and_then(|i| i.SourceKind()).ok()
+                            == Some(MediaFrameSourceKind::Color)
+                    })
+                    .context(crate::i18n::t("no_camera"))?;
+                let reader = m
+                    .CreateFrameReaderWithSubtypeAndSizeAsync(
+                        &source,
+                        &MediaEncodingSubtypes::Bgra8()?,
+                        BitmapSize {
+                            Width: W,
+                            Height: H,
+                        },
+                    )?
+                    .join()?;
+                ensure!(
+                    reader.StartAsync()?.join()? == MediaFrameReaderStartStatus::Success,
+                    crate::i18n::t("camera_error")
+                );
+                let buf = Buffer::Create(W * H * 4)?;
+                let mut data = vec![0; (W * H * 4) as usize];
+                while c.sound.video_allowed(&id, &nonce)
+                    && c.sound.camera.load(std::sync::atomic::Ordering::Relaxed)
+                    && conn.close_reason().is_none()
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let Ok(frame) = reader.TryAcquireLatestFrame() else {
+                        continue;
+                    };
+                    let bitmap = frame.VideoMediaFrame()?.SoftwareBitmap()?;
+                    bitmap.CopyToBuffer(&buf)?;
+                    DataReader::FromBuffer(&buf)?.ReadBytes(&mut data)?;
+                    bitmap.Close()?;
+                    frame.Close()?;
+                    let mut rgb = Vec::with_capacity((W * H * 3) as usize);
+                    for pixel in data.as_chunks::<4>().0 {
+                        rgb.extend([pixel[2], pixel[1], pixel[0]]);
+                    }
+                    let jpeg = jpg(&rgb)?;
+                    if jpeg.len() > MAX
+                        || !c.sound.camera.load(std::sync::atomic::Ordering::Relaxed)
+                        || !c.sound.video_allowed(&id, &nonce)
+                    {
+                        continue;
+                    }
+                    handle.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(2), async {
+                            let mut stream = conn.open_uni().await?;
+                            stream.set_priority(-5)?;
+                            stream.write_all(&nonce).await?;
+                            stream.write_all(&jpeg).await?;
+                            stream.finish()?;
+                            let _ = stream.stopped().await;
+                            Ok::<_, anyhow::Error>(())
+                        })
+                        .await?
+                    })?;
+                }
+                reader.StopAsync()?.join()?;
+                reader.Close()?;
+                m.Close()?;
+                Ok(())
+            })();
+            unsafe { RoUninitialize() }
+            if result.is_err() && c.sound.video_allowed(&id, &nonce) {
+                c.notice(crate::i18n::t("no_video_check_camera_and_windows"))
+            }
+        });
 }
 pub async fn incoming(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
     let mut last = std::time::Instant::now() - Duration::from_secs(1);

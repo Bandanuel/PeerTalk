@@ -290,7 +290,7 @@ fn signed_packages() -> Result<()> {
         "PeerTalk-Setup.exe",
         "PeerTalk-Source.zip",
         "PeerTalk-x86_64.AppImage",
-        "peertalk_0.4.1_amd64.deb",
+        "peertalk_0.5.0~beta.1_amd64.deb",
         "PeerTalk-ARM64-test.apk",
     ] {
         let binary = source.join(name);
@@ -470,5 +470,127 @@ fn android_poll_does_not_consume_errors() -> Result<()> {
     ensure!(q.pop().get("notice").is_none());
     drop(c);
     std::fs::remove_dir_all(path)?;
+    Ok(())
+}
+
+#[test]
+fn language_version_and_reporting() -> Result<()> {
+    use crate::{accepted_version, i18n::*};
+    assert!(choose(None, "ru_RU") && choose(None, "RU-ru"));
+    assert!(!choose(None, "de-DE") && !choose(None, "") && !choose(Some("en"), "ru"));
+    assert!(choose(Some("ru"), "en-US"));
+    assert!(placeholder("My profile") && placeholder("Мой профиль"));
+    assert!(!safe_error("Cannot read key /a/file") && !safe_error("Файл C:\\a.txt"));
+    assert!(safe_error("Network error") && safe_error("Ошибка сети"));
+    assert!(accepted_version(env!("CARGO_PKG_VERSION"))?);
+    assert!(!accepted_version("0.4.1")? && !accepted_version("0.5.0-alpha.7")?);
+    assert!(accepted_version("0.5.0")? && accepted_version("0.5.0-beta.2")?);
+    assert!(accepted_version("0.5.0-01").is_err());
+    Ok(())
+}
+
+#[test]
+fn isolated_id_batch_restart_and_corruption() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("pt-batch-{}", uid()));
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..128 {
+        let dir = root.join(i.to_string());
+        let id = Db::load(&dir)?.id();
+        ensure!(seen.insert(id));
+        ensure!(parse(&display(id))? == id);
+        ensure!(Db::load(&dir)?.id() == id);
+    }
+    let dir = root.join("0");
+    let file = dir.join("peertalk.db");
+    for data in [b"invalid header".as_slice(), b""] {
+        std::fs::write(&file, data)?;
+        ensure!(Db::load(&dir).is_err());
+        ensure!(std::fs::read(&file)? == data);
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn file_reservations_and_exact_length() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("pt-files-{}", uid()));
+    let mut db = Db::load(&root)?;
+    let peer = db.add(&display(iroh::SecretKey::from_bytes(&random()).public()))?;
+    db.change(&peer, Status::Friend)?;
+    let mut holds = Vec::new();
+    for _ in 0..32 {
+        if let Ok(guard) = db.reserve(MAX_FILE) {
+            holds.push(guard);
+        }
+    }
+    ensure!(!holds.is_empty() && holds.len() < 32);
+    drop(holds);
+    drop(db.reserve(MAX_FILE)?);
+    ensure!(db.reserve(MAX_FILE + 1).is_err());
+    for bad in [
+        "NUL.txt",
+        "LPT1",
+        "com².foo",
+        "..",
+        ".hidden",
+        "aux .txt",
+        "name.",
+        "a:b",
+        "bad\u{202e}exe",
+        "bad\u{200b}name",
+        "a/b",
+        "a\\b",
+        "x ",
+    ] {
+        ensure!(db.prepare_file(bad.into(), false, 5).is_err());
+    }
+    let bytes = vec![7u8; 131_091];
+    db.attach(
+        &peer,
+        "Чай.txt".into(),
+        false,
+        bytes.len() as u64,
+        &bytes[..],
+    )?;
+    let e = db.next(&peer)?.unwrap();
+    let mut extracted = Vec::new();
+    db.extract(&e, &mut extracted)?;
+    ensure!(extracted == bytes);
+    let file = db.file(&e.token);
+    let data = std::fs::read(&file)?;
+    for damage in [&data[..data.len() - 1], &[data.as_slice(), b"x"].concat()] {
+        std::fs::write(&file, damage)?;
+        ensure!(db.extract(&e, std::io::sink()).is_err());
+    }
+    drop(db);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+// Bounded, reproducible input variation. This is a regression test, not a
+// substitute for continuous coverage-guided fuzzing.
+#[test]
+fn generated_paste_and_filename_boundaries() -> Result<()> {
+    let alphabet = [
+        'ч', 'a', '\r', '/', '\\', '\u{200b}', '🌱', '\u{202e}', '-', '?', ':', ' ',
+    ];
+    let mut seed = 712367u32;
+    for n in 0..4096 {
+        let mut value = String::new();
+        for _ in 0..(n % 193) {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            value.push(alphabet[((seed >> 12) as usize) % alphabet.len()]);
+        }
+        let invalid = format!("PT-0{value}");
+        ensure!(parse(&invalid).is_err());
+        let mut entry = Body::new(String::new());
+        entry.file = value;
+        entry.size = 1;
+        if entry.check().is_ok() {
+            ensure!(safe_label(&entry.file));
+            ensure!(std::path::Path::new(&entry.file).components().count() == 1);
+            ensure!(entry.file.chars().count() <= 180);
+        }
+    }
     Ok(())
 }

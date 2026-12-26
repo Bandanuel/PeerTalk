@@ -66,6 +66,7 @@ pub struct Core {
     dial: Notify,
     retry: Notify,
     pub routing: Routing,
+    incoming_requests: Mutex<Vec<Instant>>,
     pub mode: Profile,
     tcp: Mutex<HashMap<String, tcp::Live>>,
     transfers: Mutex<HashMap<String, Transfer>>,
@@ -86,6 +87,7 @@ impl Core {
             presence: Notify::new(),
             mode: db.profile.clone(),
             routing: Routing::default(),
+            incoming_requests: Mutex::default(),
             tcp: Default::default(),
             diag: db.dir.join("diagnostics.log"),
             logs: Default::default(),
@@ -100,7 +102,7 @@ impl Core {
             generation: tokio::sync::watch::channel(()).0,
             sound: Audio::default(),
             routes: Default::default(),
-            network: Mutex::new("Запуск сети…".into()),
+            network: Mutex::new(crate::i18n::t("starting_network").into()),
         })
     }
     pub fn db(&self) -> MutexGuard<'_, Db> {
@@ -182,12 +184,14 @@ impl Core {
             }
             return;
         }
-        if let Some(t) = self.tcp.lock().unwrap().get(id) {
+        let tcp = self.tcp.lock().unwrap().get(id).is_some_and(|t| {
             t.wake.notify_one();
-        }
+            true
+        });
         if let Some(l) = self.links.lock().unwrap().get(id) {
             l.notify.notify_one()
-        } else {
+        } else if !tcp {
+            // A scheduled QUIC upgrade still runs. Do not restart dialing on every chat event.
             self.routing.expedite(id);
             self.dial.notify_one()
         }
@@ -220,13 +224,13 @@ impl Core {
             if matches!(status, Status::Accepting | Status::Declined) {
                 ensure!(
                     db.status(id) == Some(Status::Incoming),
-                    "Запрос уже изменился."
+                    crate::i18n::t("request_already_changed")
                 );
             }
             if status == Status::Cancelled {
                 ensure!(
                     db.status(id).is_some_and(Status::pending),
-                    "Контакт уже изменился."
+                    crate::i18n::t("contact_already_changed")
                 );
             }
             db.change(id, status)?;
@@ -254,18 +258,24 @@ pub fn builder(db: &Db) -> Result<iroh::endpoint::Builder> {
     };
     if !p.lan_only {
         if !p.relay.is_empty() {
-            ensure!(p.relay.starts_with("https://"), "Relay требует HTTPS");
+            ensure!(
+                p.relay.starts_with("https://"),
+                crate::i18n::t("relay_requires_https")
+            );
             b = b.relay_mode(RelayMode::custom([p
                 .relay
                 .parse()
-                .map_err(|_| anyhow!("Неверный адрес relay"))?]));
+                .map_err(|_| anyhow!(crate::i18n::t("invalid_relay_address")))?]));
         }
         if !p.discovery.is_empty() {
             ensure!(
                 p.discovery.starts_with("https://"),
-                "Discovery требует HTTPS"
+                crate::i18n::t("discovery_requires_https")
             );
-            let u = p.discovery.parse().context("Неверный адрес Pkarr")?;
+            let u = p
+                .discovery
+                .parse()
+                .context(crate::i18n::t("invalid_pkarr_address"))?;
             b = b
                 .clear_address_lookup()
                 .address_lookup(PkarrPublisher::builder(u))
@@ -292,17 +302,17 @@ pub fn relay_status(
     elapsed: Duration,
 ) -> &'static str {
     if connected {
-        "Relay подключён"
+        crate::i18n::t("relay_connected")
     } else if denied {
-        "Relay отказал в доступе"
+        crate::i18n::t("relay_denied_access")
     } else if incompatible {
-        "Несовместимая версия relay"
+        crate::i18n::t("incompatible_relay_version")
     } else if error {
-        "Ошибка связи с relay"
+        crate::i18n::t("relay_connection_failed")
     } else if elapsed >= Duration::from_secs(15) {
-        "Долгое подключение к relay…"
+        crate::i18n::t("relay_connection_taking_longer")
     } else {
-        "Поиск ретранслятора…"
+        crate::i18n::t("looking_for_relay")
     }
 }
 pub async fn start(core: Shared) -> Result<Endpoint> {
@@ -315,7 +325,7 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
     };
     ensure!(
         !force_relay || (!core.mode.direct_only && !local),
-        "Включён прямой режим"
+        crate::i18n::t("direct_mode_enabled")
     );
     let b = if force_relay {
         b.clear_ip_transports()
@@ -343,14 +353,14 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
             }
         }
     }
-    .map_err(|_| anyhow!("Не удалось открыть сетевой порт"))?;
+    .map_err(|_| anyhow!(crate::i18n::t("cannot_open_network_port")))?;
     routes::watch(&core, &ep, force_relay).await;
     if local {
-        core.state("Локальная сеть")
+        core.state(crate::i18n::t("local_network"))
     } else if core.mode.direct_only {
-        core.state("Только прямое соединение")
+        core.state(crate::i18n::t("direct_connections_only"))
     } else {
-        core.state("Поиск ретранслятора…");
+        core.state(crate::i18n::t("looking_for_relay"));
         let e = ep.clone();
         let c = core.clone();
         tokio::spawn(async move {
@@ -449,7 +459,7 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
 }
 async fn send<T: Serialize>(s: &mut (impl tokio::io::AsyncWrite + Unpin), obj: &T) -> Result<()> {
     let bytes = serde_json::to_vec(obj)?;
-    ensure!(bytes.len() <= HEADER, "Слишком длинный пакет");
+    ensure!(bytes.len() <= HEADER, crate::i18n::t("packet_too_long"));
     s.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
     s.write_all(&bytes).await?;
     s.flush().await?;
@@ -459,7 +469,7 @@ async fn recv<T: serde::de::DeserializeOwned>(
     r: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> Result<T> {
     let n = r.read_u32().await? as usize;
-    ensure!((1..=HEADER).contains(&n), "Размер пакета");
+    ensure!((1..=HEADER).contains(&n), crate::i18n::t("packet_size"));
     let mut buf = vec![0; n];
     r.read_exact(&mut buf).await?;
     Ok(serde_json::from_slice(&buf)?)
@@ -470,7 +480,7 @@ fn check_profile(name: &str, avatar: &str) -> Result<()> {
             && (avatar.is_empty()
                 || (avatar.len() == 64 * 64 * 4
                     && data_encoding::BASE64.decode(avatar.as_bytes())?.len() == 64 * 64 * 3)),
-        "Неверный профиль"
+        crate::i18n::t("invalid_profile")
     );
     Ok(())
 }
@@ -485,7 +495,7 @@ async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<bool
         }
         c.trace(&id, "QUIC_PROTOCOL_MISMATCH");
         conn.close(2u32.into(), b"PeerTalk 0.2 required");
-        anyhow::bail!("Версия протокола недоступна");
+        anyhow::bail!(crate::i18n::t("protocol_version_unavailable"));
     }
     if c.db().profile.presence == 2 {
         conn.close(0u32.into(), b"offline");
@@ -521,7 +531,7 @@ async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<bool
         _ => {
             c.trace(&id, "QUIC_CONTACT_HANDSHAKE_FAILED");
             conn.close(0u32.into(), b"handshake");
-            anyhow::bail!("Нет подтверждения")
+            anyhow::bail!(crate::i18n::t("no_acknowledgement"))
         }
     };
     c.remember(&id, conn);
@@ -657,7 +667,10 @@ async fn transmit(
             let mut b = e.body.clone();
             b.targets.clear();
             if !b.room.is_empty() {
-                ensure!(c.db().room_access(&b.room, id), "Состав группы изменился");
+                ensure!(
+                    c.db().room_access(&b.room, id),
+                    crate::i18n::t("group_membership_changed")
+                );
             }
             Packet::Item(b)
         }
@@ -682,7 +695,10 @@ async fn transmit(
         s.flush().await?;
         reply = recv(r).await?;
     }
-    ensure!(matches!(reply, Reply::Ok), "Нет подтверждения");
+    ensure!(
+        matches!(reply, Reply::Ok),
+        crate::i18n::t("no_acknowledgement")
+    );
     if let Some(e) = e {
         if e.own {
             c.trace(id, "MESSAGE_ACK")
@@ -728,7 +744,7 @@ async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) ->
                     s.finish()?;
                     ensure!(
                         matches!(recv::<Reply>(&mut r).await?, Reply::Ok),
-                        "Нет подтверждения статуса"
+                        crate::i18n::t("no_status_acknowledgement")
                     );
                     Ok::<_, anyhow::Error>(())
                 })
@@ -768,7 +784,7 @@ async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) ->
                     s.finish()?;
                     ensure!(
                         matches!(recv::<Reply>(&mut r).await?, Reply::Ok),
-                        "Нет подтверждения группы"
+                        crate::i18n::t("no_group_acknowledgement")
                     );
                     Ok::<_, anyhow::Error>(())
                 })
@@ -837,11 +853,11 @@ async fn transfer(
                 true
             )?
             .is_some_and(|m| m.state == 0 && m.token == e.token),
-        "Отменено"
+        crate::i18n::t("cancelled")
     );
     tokio::select! {
         result=send_file(c,id,e,s)=>result,
-        _=stop.notified()=>{Err(anyhow!("Отменено"))}
+        _=stop.notified()=>{Err(anyhow!(crate::i18n::t("cancelled")))}
     }
 }
 async fn send_file(
@@ -850,7 +866,7 @@ async fn send_file(
     e: &Entry,
     s: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<()> {
-    ensure!(valid_uid(&e.token), "Нет вложения");
+    ensure!(valid_uid(&e.token), crate::i18n::t("no_attachment"));
     let (path, key) = {
         let db = c.db();
         (db.file(&e.token), db.keys.key.clone())
@@ -861,7 +877,7 @@ async fn send_file(
         if !e.body.room.is_empty() {
             ensure!(
                 c.db().room_access(&e.body.room, id),
-                "Участник вышел из группы"
+                crate::i18n::t("member_left_the_group")
             );
         }
         let n = left.min(CHUNK as u64);
@@ -904,13 +920,14 @@ async fn receive(
     if !b.room.is_empty() {
         ensure!(
             b.author == id && b.targets.is_empty() && c.db().room_access(&b.room, id),
-            "Нет доступа к группе"
+            crate::i18n::t("group_access_denied")
         );
         dest = b.room.clone();
         b.uid = blake3::hash(format!("{id}/{}", b.uid).as_bytes()).to_hex()[..32].into();
     }
     let id = &dest;
     let mut token = String::new();
+    let _reservation;
     let mut tmp = Partial(None);
     if !b.file.is_empty() {
         token = uid();
@@ -919,18 +936,19 @@ async fn receive(
             if db.get(id, &b.uid, false)?.is_some() {
                 return Ok(());
             }
-            ensure!(db.available(b.size)?, "Нет места");
+            _reservation = db.reserve(b.size)?;
             (db.file(&token), db.keys.key.clone())
         };
         let mut f = tokio::fs::File::create_new(&path).await?;
         tmp.0 = Some(path);
         send(s, &Reply::Ready).await?;
         let mut left = b.size;
+        let mut chunk = vec![0; CHUNK.min(left as usize)];
         while left > 0 {
             let n = left.min(CHUNK as u64);
-            let mut buf = vec![0; n as usize];
-            r.read_exact(&mut buf).await?;
-            f.write_all(&seal(&key, &format!("{token}:{left}"), &buf)?)
+            let buf = &mut chunk[..n as usize];
+            timeout(Duration::from_secs(30), r.read_exact(buf)).await??;
+            f.write_all(&seal(&key, &format!("{token}:{left}"), buf)?)
                 .await?;
             left -= n
         }
@@ -940,7 +958,7 @@ async fn receive(
     if stored {
         tmp.0 = None;
         if !c.db().quiet(id) {
-            (c.emit)(Event::Alert("Новое сообщение"));
+            (c.emit)(Event::Alert(crate::i18n::t("new_message")));
         }
         c.changed()
     }
@@ -958,7 +976,7 @@ async fn inbox(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
         count += 1;
         ensure!(
             count < 150 && c.db().status(id) == Some(Status::Friend),
-            "Лимит запросов"
+            crate::i18n::t("request_limit")
         );
         process(c, id, &mut s, &mut r).await?;
         s.finish()?;
@@ -976,7 +994,7 @@ async fn process(
             && env.from == id
             && env.to == display(c.db().id())
             && c.db().status(id) == Some(Status::Friend),
-        "Неверный получатель"
+        crate::i18n::t("invalid_recipient")
     );
     let busy = !matches!(env.data, Packet::Ping);
     match env.data {
@@ -989,8 +1007,11 @@ async fn process(
             }
         }
         Packet::Roster(ad) => {
-            let link = c.online(id).context("Нет связи")?;
-            ensure!(link.conn.alpn() == MESH, "Нужен протокол 3");
+            let link = c.online(id).context(crate::i18n::t("disconnected"))?;
+            ensure!(
+                link.conn.alpn() == MESH,
+                crate::i18n::t("protocol_3_required")
+            );
             let (changed, new, grant) = {
                 let mut db = c.db();
                 let new = !db.rooms.contains_key(&ad.id);
@@ -1015,7 +1036,7 @@ async fn process(
             drop(g);
             if changed {
                 if new && !c.db().quiet(&ad.id) {
-                    (c.emit)(Event::Alert("Приглашение в группу"))
+                    (c.emit)(Event::Alert(crate::i18n::t("group_invitation")))
                 }
                 c.changed();
                 c.wake(&ad.id);
@@ -1026,7 +1047,7 @@ async fn process(
             c.trace(id, "MESSAGE_RECEIVED");
         }
         Packet::Read(uid, rev) => {
-            ensure!(valid_uid(&uid), "Неверный ID");
+            ensure!(valid_uid(&uid), crate::i18n::t("invalid_id"));
             if c.db().ack(id, &uid, rev, true, 2)? {
                 c.changed();
             }

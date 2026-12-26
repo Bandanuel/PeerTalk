@@ -14,7 +14,7 @@ fn devices(input: bool, selected: &str) -> (ModelRc<SharedString>, i32) {
         .position(|v| v == selected)
         .map(|v| v as i32 + 1)
         .unwrap_or(0);
-    names.insert(0, "Как в Windows".into());
+    names.insert(0, crate::i18n::t("system_default").into());
     (strings(names), index)
 }
 impl Ui {
@@ -38,7 +38,7 @@ impl Ui {
         u.set_threshold(o.threshold.into());
         u.set_notice_level(o.notice.into());
         u.set_ring(o.ring.into());
-        self.panel("voice", "Голос и видео");
+        self.panel("voice", crate::i18n::t("voice_and_video"));
     }
     pub(super) fn save_audio(&self, action: &str) -> Result<()> {
         let u = self.window();
@@ -98,12 +98,12 @@ impl Ui {
                 u.set_key5(k.next().unwrap());
                 u.set_key6(k.next().unwrap());
                 u.set_global_keys(o.global);
-                self.panel("keys", "Горячие клавиши");
+                self.panel("keys", crate::i18n::t("shortcuts"));
             }
             _ => {
                 self.core.sound.test.store(false, Relaxed);
                 u.set_panel("".into());
-                note(&u, "Настройки сохранены");
+                note(&u, crate::i18n::t("settings_saved"));
             }
         }
         Ok(())
@@ -144,9 +144,9 @@ impl Ui {
         self.panel(
             key,
             match key {
-                "new-room" => "Новая группа",
-                "conference" => "Общий звонок",
-                _ => "Пригласить друзей",
+                "new-room" => crate::i18n::t("new_group"),
+                "conference" => crate::i18n::t("group_call"),
+                _ => crate::i18n::t("invite_friends"),
             },
         )
     }
@@ -159,7 +159,7 @@ impl Ui {
             .filter(|k| !k.badge.is_empty())
             .map(|b| b.id.to_string())
             .collect::<Vec<_>>();
-        ensure!(!ids.is_empty(), "Выберите друзей");
+        ensure!(!ids.is_empty(), crate::i18n::t("select_friends"));
         let mut id = self.id();
         match u.get_panel().as_str() {
             "new-room" => {
@@ -177,19 +177,22 @@ impl Ui {
                     db.rooms
                         .get(&id)
                         .is_some_and(|v| v.members.len() + ids.len() <= 8),
-                    "В группе до 8 человек"
+                    crate::i18n::t("up_to_8_per_group")
                 );
                 for peer in ids {
                     db.room_action(&id, "invite", &peer)?;
                 }
             }
             "call-invite" => {
-                ensure!(c.sound.peers().len() + ids.len() <= 7, "До 8 человек");
+                ensure!(
+                    c.sound.peers().len() + ids.len() <= 7,
+                    crate::i18n::t("up_to_8_people")
+                );
                 for peer in ids {
                     c.sound.invite(c, peer)?;
                 }
             }
-            _ => bail!("Закройте диалог и повторите действие"),
+            _ => bail!(crate::i18n::t("close_the_dialog_and_try_again")),
         }
         u.set_panel("".into());
         if id.starts_with("g-") {
@@ -204,7 +207,7 @@ impl Ui {
         match key {
             "volume" => {
                 let mut db = c.db();
-                ensure!(db.contacts.contains_key(id), "Нет контакта");
+                ensure!(db.contacts.contains_key(id), crate::i18n::t("no_contact"));
                 let mut p = db.profile.clone();
                 p.prefs.entry(id.into()).or_default().volume = Some(value.clamp(0, 200) as u16);
                 db.configure(p)?;
@@ -216,7 +219,7 @@ impl Ui {
                 s.deaf.fetch_xor(true, Relaxed);
             }
             "camera" => {
-                ensure!(t.get_video(), "Нет видеозвонка");
+                ensure!(t.get_video(), crate::i18n::t("no_video_call"));
                 s.camera.fetch_xor(true, Relaxed);
             }
             "answer" => s.answer(c),
@@ -236,7 +239,7 @@ impl Ui {
                     "invite" => self.choices("call-invite"),
                     _ => {
                         let who = if id.is_empty() {
-                            s.info().context("Звонок завершён")?.0
+                            s.info().context(crate::i18n::t("call_ended"))?.0
                         } else {
                             id.into()
                         };
@@ -249,7 +252,7 @@ impl Ui {
             }
             "screen" => {
                 let choices = screen::targets();
-                ensure!(!choices.is_empty(), "Нет доступных окон");
+                ensure!(!choices.is_empty(), crate::i18n::t("no_windows_available"));
                 t.set_sources(strings(choices.iter().map(|x| x.name.clone()).collect()));
                 *self.sources.borrow_mut() = choices;
                 t.set_target(0);
@@ -267,7 +270,7 @@ impl Ui {
                         .sources
                         .borrow()
                         .get(t.get_target() as usize)
-                        .context("Выберите источник")?
+                        .context(crate::i18n::t("choose_source"))?
                         .clone();
                     screen::preview(c.clone(), target, t.get_quality())?;
                     self.preview_token.set(s.preview.load(Relaxed));
@@ -279,7 +282,7 @@ impl Ui {
                     t.get_previewing()
                         && s.share_owner().is_none()
                         && self.preview_token.get() == s.preview.load(Relaxed),
-                    "Сначала откройте предпросмотр."
+                    crate::i18n::t("open_the_preview_first")
                 );
                 s.sharing.store(true, Relaxed);
                 s.loopback.store(t.get_loopback(), Relaxed);
@@ -298,7 +301,7 @@ impl Ui {
                 t.set_full(!t.get_full());
                 t.window().set_fullscreen(t.get_full());
             }
-            _ => bail!("Команда недоступна"),
+            _ => bail!(crate::i18n::t("command_unavailable")),
         }
         Ok(())
     }
@@ -335,6 +338,7 @@ impl Ui {
         };
         if self.talk.borrow().is_none() {
             let t = Talk::new()?;
+            t.global::<crate::Language>().set_ru(crate::i18n::ru());
             #[cfg(target_os = "linux")]
             {
                 use slint::winit_030::{EventResult, WinitWindowAccessor};
@@ -421,8 +425,8 @@ impl Ui {
         for id in std::iter::once(&me).chain(peers.keys()) {
             let myself = *id == me;
             let mut name = db.label(id);
-            if !myself && (name == "Мой профиль" || name.trim().is_empty()) {
-                name = format!("Собеседник · {}", crate::vault::brief(id));
+            if !myself && (crate::i18n::placeholder(&name) || name.trim().is_empty()) {
+                name = tf!("contact", crate::vault::brief(id));
             }
             let vol = db
                 .profile
@@ -445,7 +449,7 @@ impl Ui {
             }
             let pic = cache.entry(key).or_insert_with(|| avatar(photo)).clone();
             let (on, active, muted, deaf) = if myself {
-                name.push_str(" · Вы");
+                name.push_str(crate::i18n::t("you"));
                 (true, s.level.load(Relaxed) > 1, t.get_muted(), t.get_deaf())
             } else {
                 let p = &peers[id];
@@ -458,22 +462,22 @@ impl Ui {
             };
             let mut sub = if !on {
                 if peers[id].joined {
-                    "Восстановление…"
+                    crate::i18n::t("reconnecting")
                 } else {
-                    "Ожидание…"
+                    crate::i18n::t("waiting")
                 }
             } else if muted {
-                "Микр. выкл."
+                crate::i18n::t("mic_muted")
             } else if active {
-                "Говорит"
+                crate::i18n::t("speaking")
             } else if myself && db.profile.audio.push {
-                "Нажмите для речи"
+                crate::i18n::t("push_to_talk_2")
             } else {
-                "На связи"
+                crate::i18n::t("connected")
             }
             .to_owned();
             if deaf {
-                sub.push_str(" · Без звука");
+                sub.push_str(crate::i18n::t("muted"));
             }
             if !myself && vol != 100 {
                 sub.push_str(&format!(" · {vol}%"));
@@ -513,15 +517,15 @@ impl Ui {
             format!(
                 "{} · {} {}",
                 if stage == 2 {
-                    "Входящий звонок"
+                    crate::i18n::t("incoming_call_2")
                 } else {
-                    "Разговор"
+                    crate::i18n::t("call_2")
                 },
                 cards.len(),
                 if cards.len() < 5 {
-                    "участника"
+                    crate::i18n::t("participants")
                 } else {
-                    "участников"
+                    crate::i18n::t("participants_2")
                 }
             )
             .into()

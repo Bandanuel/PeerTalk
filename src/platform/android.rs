@@ -53,7 +53,7 @@ pub fn wrap(src: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
     );
     if e.exception_check()? {
         e.exception_clear()?;
-        bail!("Ключ Android недоступен. Проверьте разблокировку устройства.")
+        bail!(crate::i18n::t("android_key_unavailable_check_that_the"))
     }
     let result = JByteArray::from(response?.l()?);
     ensure!(!result.is_null(), "Keystore");
@@ -93,7 +93,7 @@ fn boot(e: &mut JNIEnv, app: JObject, dir: JString) -> Result<Value> {
         let vm = e.get_java_vm()?;
         let ctx = e.new_global_ref(&app)?;
         VM.set((vm, ctx))
-            .map_err(|_| anyhow::anyhow!("Повторная инициализация"))?;
+            .map_err(|_| anyhow::anyhow!(crate::i18n::t("already_initialized")))?;
         let (vm, ctx) = VM.get().unwrap();
         // Both pointers are owned by process-lifetime VM here.
         unsafe {
@@ -118,7 +118,7 @@ fn boot(e: &mut JNIEnv, app: JObject, dir: JString) -> Result<Value> {
                     c.retry();
                     ep.closed().await;
                 }
-                Err(_) => c.state("Сеть недоступна"),
+                Err(_) => c.state(crate::i18n::t("network_unavailable")),
             }
             c.wait_retry().await;
         }
@@ -129,16 +129,16 @@ fn boot(e: &mut JNIEnv, app: JObject, dir: JString) -> Result<Value> {
             runtime,
             root,
         })
-        .map_err(|_| anyhow::anyhow!("Уже запущено"))?;
+        .map_err(|_| anyhow::anyhow!(crate::i18n::t("already_running")))?;
     Ok(json!({}))
 }
 fn command(j: &Value) -> Result<Value> {
     let cmd = j["cmd"].as_str().unwrap_or("");
     if matches!(cmd, "profiles" | "create-profile" | "switch-profile") {
-        let root = ROOT.get().context("Хранилище недоступно")?;
+        let root = ROOT.get().context(crate::i18n::t("storage_unavailable"))?;
         ensure!(
             CLIENT.get().is_none_or(|c| c.core.sound.info().is_none()),
-            "Сначала завершите звонок"
+            crate::i18n::t("end_the_call_first")
         );
         match cmd {
             "profiles" => {
@@ -158,7 +158,9 @@ fn command(j: &Value) -> Result<Value> {
         }
         return Ok(json!({}));
     }
-    let client = CLIENT.get().context("Профиль ещё не открыт")?;
+    let client = CLIENT
+        .get()
+        .context(crate::i18n::t("profile_not_open_yet"))?;
     let _guard = client.runtime.enter();
     let c = &client.core;
     let s = &c.sound;
@@ -183,7 +185,7 @@ fn command(j: &Value) -> Result<Value> {
             c.wake(&k);
             REV.fetch_add(1, Relaxed);
             return Ok(
-                json!({"notice":if pending{"Запрос в очереди"}else{"Контакт уже добавлен. Проверяем связь."}}),
+                json!({"notice":if pending{crate::i18n::t("request_queued")}else{crate::i18n::t("contact_already_added_checking_connection")}}),
             );
         }
         "invite" => return Ok(json!({"text":c.invite()?})),
@@ -206,7 +208,7 @@ fn command(j: &Value) -> Result<Value> {
         "send" => {
             ensure!(
                 !text.is_empty() && text.len() <= MAX_TEXT,
-                "Проверьте длину сообщения"
+                crate::i18n::t("check_message_length")
             );
             c.db().record(id, &Body::new(text.into()), true, "")?;
             c.wake(id);
@@ -219,7 +221,7 @@ fn command(j: &Value) -> Result<Value> {
                 p.prefs.entry(id.into()).or_default().volume =
                     Some(number("volume").min(200) as u16);
             } else {
-                ensure!(valid_name(text), "Проверьте имя");
+                ensure!(valid_name(text), crate::i18n::t("check_name"));
                 p.name = text.to_string();
                 p.audio.quality = number("quality").min(3) as u8;
                 p.audio.echo = number("echo").min(2) as u8;
@@ -236,7 +238,7 @@ fn command(j: &Value) -> Result<Value> {
             ensure!(
                 s.identity()
                     .is_some_and(|(_, stage, t)| stage == 3 && j["ticket"] == t),
-                "Нет звонка"
+                crate::i18n::t("no_call")
             );
             take_frame();
             while system_audio().pop().is_some() {}
@@ -261,31 +263,44 @@ fn command(j: &Value) -> Result<Value> {
                     avatar: db.profile.avatar.clone(),
                 }
             };
-            let pass = j["pass"].as_str().context("Пароль")?;
+            let pass = j["pass"].as_str().context(crate::i18n::t("password"))?;
             return Ok(json!({"data":BASE64.encode(&b.export(pass)?)}));
         }
         "restore" => {
-            ensure!(s.info().is_none(), "Сначала завершите звонок");
+            ensure!(s.info().is_none(), crate::i18n::t("end_the_call_first"));
             let b = Backup::import(
-                &BASE64.decode(j["data"].as_str().context("Копия")?.as_bytes())?,
-                j["pass"].as_str().context("Пароль")?,
+                &BASE64.decode(
+                    j["data"]
+                        .as_str()
+                        .context(crate::i18n::t("backup_2"))?
+                        .as_bytes(),
+                )?,
+                j["pass"].as_str().context(crate::i18n::t("password"))?,
             )?;
             ensure!(
                 valid_name(&b.name)
                     && (b.avatar.is_empty() || BASE64.decode(b.avatar.as_bytes())?.len() == 12288),
-                "Формат профиля"
+                crate::i18n::t("profile_format")
             );
             profiles::create(&client.root, Some(&b))?;
         }
-        _ => bail!("Неизвестная команда"),
+        _ => bail!(crate::i18n::t("unknown_command")),
     }
     REV.fetch_add(1, Relaxed);
     Ok(json!({}))
 }
 fn result(e: &mut JNIEnv, r: Result<Value>) -> jstring {
-    let v=r.unwrap_or_else(|err|{let t=err.to_string();json!({"error":if t.chars().any(|x|('А'..='я').contains(&x)){t}else{"Операция недоступна".into()}})});
+    let v=r.unwrap_or_else(|err|{let t=err.to_string();json!({"error":if crate::i18n::safe_error(&t){t}else{crate::i18n::t("operation_unavailable").into()}})});
     e.new_string(v.to_string())
         .map_or(std::ptr::null_mut(), |x| x.into_raw())
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_peertalk_App_language(
+    _: JNIEnv,
+    _: JClass,
+    ru: jni::sys::jboolean,
+) {
+    crate::i18n::set(ru != 0);
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_peertalk_App_boot(
@@ -293,7 +308,9 @@ pub extern "system" fn Java_org_peertalk_App_boot(
     _: JClass,
     app: JObject,
     path: JString,
+    ru: jni::sys::jboolean,
 ) -> jstring {
+    crate::i18n::set(ru != 0);
     let r = boot(&mut e, app, path);
     result(&mut e, r)
 }
@@ -305,7 +322,7 @@ pub extern "system" fn Java_org_peertalk_App_command(
 ) -> jstring {
     let r = (|| -> Result<Value> {
         let data = Zeroizing::new(String::from(e.get_string(&input)?));
-        ensure!(data.len() <= 200000, "Размер команды");
+        ensure!(data.len() <= 200000, crate::i18n::t("command_size"));
         command(&serde_json::from_str(&data)?)
     })();
     result(&mut e, r)

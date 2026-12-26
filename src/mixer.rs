@@ -34,7 +34,7 @@ pub(super) fn device(input: bool, name: &str) -> Result<Device> {
             .into_iter()
             .find(|x| x.name().is_ok_and(|s| s == name))
     }
-    .context("Устройство недоступно. Проверьте настройки голоса.")
+    .context(crate::i18n::t("device_unavailable_check_voice_settings"))
 }
 pub(super) struct Input {
     _s: Stream,
@@ -51,7 +51,7 @@ impl Input {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        bail!("Микрофон не отвечает")
+        bail!(crate::i18n::t("microphone_unresponsive"))
     }
 }
 pub(super) fn input(dev: Device, system: bool) -> Result<Input> {
@@ -67,7 +67,7 @@ pub(super) fn input(dev: Device, system: bool) -> Result<Input> {
     let channels = cfg.channels as usize;
     ensure!(
         (8000..=384000).contains(&rate) && channels > 0,
-        "Формат входа"
+        crate::i18n::t("input_format")
     );
     let rx = Arc::new(ArrayQueue::new(5));
     let tx = rx.clone();
@@ -131,7 +131,7 @@ pub(super) fn input(dev: Device, system: bool) -> Result<Input> {
         SampleFormat::F32 => build!(f32),
         SampleFormat::I16 => build!(i16),
         SampleFormat::I32 => build!(i32),
-        _ => bail!("Формат входа"),
+        _ => bail!(crate::i18n::t("input_format")),
     };
     s.play()?;
     Ok(Input {
@@ -157,7 +157,7 @@ pub(super) fn output(dev: Device) -> Result<Output> {
     let cfg: cpal::StreamConfig = cfg.into();
     let rate = cfg.sample_rate.0;
     let channels = cfg.channels as usize;
-    ensure!(channels > 0 && rate > 0, "Формат выхода");
+    ensure!(channels > 0 && rate > 0, crate::i18n::t("output_format"));
     let pcm: Blocks = Arc::new(ArrayQueue::new(6));
     let reference: Blocks = Arc::new(ArrayQueue::new(4));
     let render = reference.clone();
@@ -229,7 +229,7 @@ pub(super) fn output(dev: Device) -> Result<Output> {
         SampleFormat::F32 => build!(f32),
         SampleFormat::I16 => build!(i16),
         SampleFormat::I32 => build!(i32),
-        _ => bail!("Формат выхода"),
+        _ => bail!(crate::i18n::t("output_format")),
     };
     s.play()?;
     Ok(Output {
@@ -412,7 +412,7 @@ fn make_encoder(music: bool) -> Result<OpusEncoder> {
             Application::Voip
         },
     )
-    .map_err(|_| anyhow::anyhow!("Ошибка Opus"))?;
+    .map_err(|_| anyhow::anyhow!(crate::i18n::t("opus_error")))?;
     e.complexity = 5;
     e.set_dtx(!music);
     Ok(e)
@@ -430,7 +430,7 @@ fn compress(e: &mut OpusEncoder, x: &Frame, quality: u8, loss: u8) -> Result<Vec
     let mut b = [0; 512];
     let n = e
         .encode(x, N, &mut b)
-        .map_err(|_| anyhow::anyhow!("Ошибка сжатия звука"))?;
+        .map_err(|_| anyhow::anyhow!(crate::i18n::t("audio_compression_error")))?;
     Ok(b[..n].to_vec())
 }
 struct Track {
@@ -448,7 +448,8 @@ struct Track {
 impl Track {
     fn new() -> Result<Self> {
         Ok(Self {
-            decoder: OpusDecoder::new(48000, 1).map_err(|_| anyhow::anyhow!("Декодер"))?,
+            decoder: OpusDecoder::new(48000, 1)
+                .map_err(|_| anyhow::anyhow!(crate::i18n::t("decoder")))?,
             queue: BTreeMap::new(),
             seq: None,
             wait: 0,
@@ -546,7 +547,7 @@ impl Audio {
         }
         ensure!(
             self.info().is_none() && !self.recording(),
-            "Микрофон занят."
+            crate::i18n::t("microphone_busy")
         );
         self.test.store(true, Relaxed);
         worker(move || {
@@ -679,12 +680,12 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                 }
                 warned = mic.is_none() || speaker.is_none();
                 if cfg!(target_os = "android") && warned {
-                    bail!(
-                        "Не удалось открыть микрофон или динамик. Проверьте разрешения и устройство звука."
-                    );
+                    bail!(crate::i18n::t("cannot_open_microphone_or_speaker_check"));
                 }
                 if !old && warned {
-                    c.notice("Нет микрофона или наушников. Проверьте «Голос и видео». Переподключение автоматически.");
+                    c.notice(crate::i18n::t(
+                        "microphone_or_headphones_unavailable_check_voice",
+                    ));
                 }
             }
             let use_echo = speaker
@@ -790,14 +791,16 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                 }
                 Err(_) => {
                     audio.loopback.store(false, Relaxed);
-                    c.notice("Системный звук недоступен. Показ продолжается.");
+                    c.notice(crate::i18n::t(
+                        "system_audio_unavailable_screen_sharing_continues",
+                    ));
                 }
             }
         }
         if let (Some(sys), Some(encoder)) = (&system, &mut sys_encoder) {
             if sys.bad.load(Relaxed) {
                 audio.loopback.store(false, Relaxed);
-                c.notice("Устройство системного звука отключилось.");
+                c.notice(crate::i18n::t("system_audio_device_disconnected"));
             }
             if let Some(x) = sys.rx.pop() {
                 transmit(24, compress(encoder, &x, 3, loss)?);

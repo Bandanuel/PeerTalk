@@ -1,5 +1,8 @@
 //! Test runner using isolated profiles and two independent Windows processes.
 #![allow(dead_code)]
+#[macro_use]
+#[path = "../src/i18n.rs"]
+mod i18n;
 #[path = "../src/db.rs"]
 mod db;
 #[path = "../src/net.rs"]
@@ -86,6 +89,26 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
         _ => (),
     });
     let ep = start_with(core.clone(), mode == "relay").await?;
+    if mode == "relay" || mode == "public" {
+        let c = core.clone();
+        let side = role.clone();
+        tokio::spawn(async move {
+            for _ in 0..6 {
+                sleep(Duration::from_secs(14)).await;
+                let now = chrono::Utc::now().format("%FT%T%.3fZ");
+                println!("{now} {side} SERVICE {}", c.network.lock().unwrap());
+                // Only event codes and UTC. Never print an ID, route or packet.
+                for line in c.timeline("").lines().rev().take(5) {
+                    let mut fields = line.split_whitespace();
+                    if let (Some(time), Some(event)) = (fields.next(), fields.next())
+                        && event.bytes().all(|x| x.is_ascii_uppercase() || x == b'_')
+                    {
+                        println!("{time} {side} {event}");
+                    }
+                }
+            }
+        });
+    }
     if mode == "relay" {
         timeout(Duration::from_secs(70), ep.online())
             .await
@@ -130,11 +153,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
     let (peer, route) = text.split_once(' ').unwrap();
     let pk = parse(peer)?;
     ensure!(pk != me, "Expected two independent profiles");
-    println!(
-        "{} {role} START {}",
-        chrono::Utc::now().format("%FT%T%.3fZ"),
-        brief(&id)
-    );
+    println!("{} {role} START", chrono::Utc::now().format("%FT%T%.3fZ"));
     if mode == "direct" || mode == "relay" {
         let addr = EndpointAddr::new(pk);
         let addr = if mode == "direct" {
@@ -181,11 +200,15 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
     until(|| core.connected(peer), "authenticated session").await?;
     ensure!(core.db().status(peer) == Some(Status::Friend));
     ensure!(core.db().contacts.len() == 1);
-    println!("{role} route {}\n{}", core.route(peer), core.timeline(peer));
+    println!(
+        "{} {role} ROUTE {}",
+        chrono::Utc::now().format("%FT%T%.3fZ"),
+        core.route(peer)
+    );
     if mode == "tcp" {
         ensure!(core.route(peer).contains("TCP"));
         ensure!(!core.voice_path(peer));
-        ensure!(core.sound.dial(&core, peer, false).unwrap_err().to_string() == sound::TEXT_ONLY);
+        ensure!(core.sound.dial(&core, peer, false).unwrap_err().to_string() == sound::text_only());
         ensure!(core.sound.info().is_none());
         core.retry();
         println!("OK TCP chat, no voice, network retry");
@@ -259,7 +282,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             "offline queue drained",
         )
         .await?;
-        println!("a FINAL\n{}", core.timeline(peer));
+        println!("a FINAL");
         write(&dir, "done", "")?;
     } else {
         until(
@@ -329,7 +352,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             "reverse read receipt",
         )
         .await?;
-        println!("b FINAL\n{}", core.timeline(peer));
+        println!("b FINAL");
         sleep(Duration::from_millis(450)).await;
         ep.close().await;
         return Ok(());
@@ -372,7 +395,7 @@ async fn restart(dir: PathBuf, mode: String) -> Result<()> {
     )
     .await?;
     until(|| dir.join("done").exists(), "finished").await?;
-    println!("b RESTART\n{}", c.timeline(&peer));
+    println!("b RESTART");
     ep.close().await;
     Ok(())
 }

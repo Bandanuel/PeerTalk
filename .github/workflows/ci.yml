@@ -11,17 +11,31 @@ jobs:
   audit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
       - run: cargo fmt -p peertalk -- --check && rustfmt --edition 2024 --check src/*.rs src/platform/*.rs
       - run: cargo install cargo-audit --version 0.23.0 --locked
       - run: cargo audit
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo deny --locked check licenses bans sources
+      - run: python3 qa/localize.py --check
+      - run: python3 packaging/inventory.py dist
+      - run: cd dist && sha256sum PeerTalk.cdx.json THIRD-PARTY.txt > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: all-targets-inventory
+          path: dist/
+          if-no-files-found: error
   windows:
     runs-on: windows-2022
     env:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
       - run: cargo clippy --locked --release --bin peertalk --target x86_64-pc-windows-msvc -- -D warnings
       - run: cargo test --locked --release --bin peertalk --target x86_64-pc-windows-msvc -- --nocapture
@@ -42,16 +56,21 @@ jobs:
           New-Item -ItemType Directory dist
           Copy-Item ../PeerTalk.exe,../PeerTalk-Setup.exe dist
           ./qa/installer.ps1 -Distribution dist
-      - uses: actions/upload-artifact@v4
+          Get-ChildItem dist/*.exe | Sort-Object Name | ForEach-Object {
+            (Get-FileHash $_.FullName).Hash.ToLower() + "  " + $_.Name
+          } | Set-Content -Encoding ascii dist/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-x64-unsigned-test
-          path: dist/*.exe
+          path: dist/
           if-no-files-found: error
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
@@ -80,7 +99,8 @@ jobs:
           dpkg-deb --info dist/*.deb
           dpkg-deb --extract dist/*.deb deb-root
           cmp target/release/peertalk deb-root/usr/bin/peertalk
-      - uses: actions/upload-artifact@v4
+          cd dist && sha256sum *.deb *.AppImage > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-x86_64-unsigned-test
           path: dist/
@@ -88,19 +108,25 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: platform-tools
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --target aarch64-linux-android
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.1" "ndk;28.2.13676358"
       - run: bash packaging/android.sh
-      - uses: actions/upload-artifact@v4
+      - run: javac -d /tmp/bridge android/src/org/peertalk/CallRequest.java qa/BridgeTest.java && java -cp /tmp/bridge org.peertalk.BridgeTest
+      - run: cd dist && sha256sum *.apk > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-arm64-local-test-key
-          path: dist/*.apk
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS
           if-no-files-found: error

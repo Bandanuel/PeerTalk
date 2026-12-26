@@ -40,16 +40,17 @@ fn label(db: &Db, id: &str) -> String {
         return r.name.clone();
     }
     if !db.contacts.contains_key(id) || db.remote(id).is_err() {
-        return "Контакт недоступен".into();
+        return crate::i18n::t("contact_unavailable").into();
     }
     let name = db.label(id);
-    let name =
-        if name.trim().is_empty() || name == "Мой профиль" || name.eq_ignore_ascii_case("null")
-        {
-            "Собеседник"
-        } else {
-            &name
-        };
+    let name = if name.trim().is_empty()
+        || crate::i18n::placeholder(&name)
+        || name.eq_ignore_ascii_case("null")
+    {
+        crate::i18n::t("contact_2")
+    } else {
+        &name
+    };
     format!("{name} · {}", brief(id))
 }
 pub fn call(c: &Shared, cmd: &str, id: &str, ticket: &str) -> Result<Value> {
@@ -66,11 +67,11 @@ pub fn call(c: &Shared, cmd: &str, id: &str, ticket: &str) -> Result<Value> {
         "call" => s.dial(c, id, false)?,
         "answer" => s.answer_exact(c, id, ticket, true)?,
         "end" => {
-            ensure!(!ticket.is_empty(), "Звонок уже завершён");
+            ensure!(!ticket.is_empty(), crate::i18n::t("call_already_ended"));
             s.end_if(c, Some(ticket));
             return Ok(json!({}));
         }
-        _ => bail!("Неизвестное действие"),
+        _ => bail!(crate::i18n::t("unknown_action")),
     }
     Ok(service(c))
 }
@@ -115,7 +116,7 @@ pub fn state(c: &Shared, id: &str, revision: usize, rev: usize) -> Result<Value>
         }
         rows.push(
             json!({"id":k,"name":label(&db,k),"status":format!("{:?}",t.status),
-            "route":if c.connected(k)&&!c.voice_path(k){crate::sound::TEXT_ONLY}else{c.peer_status(k)},"unread":db.count(k,false,0)?,"online":c.voice_path(k)}),
+            "route":if c.connected(k)&&!c.voice_path(k){crate::sound::text_only()}else{c.peer_status(k)},"unread":db.count(k,false,0)?,"online":c.voice_path(k)}),
         )
     }
     for (k, r) in &db.rooms {
@@ -124,7 +125,7 @@ pub fn state(c: &Shared, id: &str, revision: usize, rev: usize) -> Result<Value>
         }
         rows.push(
             json!({"id":k,"name":r.name,"status":if r.active(&me){"Group"}else{"Join"},
-        "route":format!("Группа · {}",r.members.len()),"unread":db.count(k,false,0)?}),
+        "route":tf!("group",r.members.len()),"unread":db.count(k,false,0)?}),
         )
     }
     v["rows"] = json!(rows);
@@ -142,7 +143,7 @@ pub fn state(c: &Shared, id: &str, revision: usize, rev: usize) -> Result<Value>
     if !id.is_empty() && (db.contacts.contains_key(id) || db.rooms.contains_key(id)) {
         let entries = db.history(id, 80, "")?;
         v["messages"]=json!(entries.iter().map(|e|json!({"me":e.own,"text":e.body.summary(),
-            "author":if e.own{"Я".into()}else if e.body.author.is_empty(){db.label(id)}else{db.label(&e.body.author)},
+            "author":if e.own{crate::i18n::t("me").into()}else if e.body.author.is_empty(){db.label(id)}else{db.label(&e.body.author)},
             "time":e.stamp,"state":e.state})).collect::<Vec<_>>());
     }
     Ok(v)

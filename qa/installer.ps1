@@ -13,7 +13,20 @@ function Invoke-PeerTalkInstaller([string]$Folder) {
     }
     Write-Output ("PASS installed " + (Get-Item -LiteralPath $installed).VersionInfo.ProductVersion)
 }
-if($Previous) { Invoke-PeerTalkInstaller $Previous }
+if($Previous) {
+    Invoke-PeerTalkInstaller $Previous
+    # Simulate an in-use executable. A failed upgrade must leave the old file intact.
+    $installed = Join-Path $root "PeerTalk.exe"
+    $before = (Get-FileHash -LiteralPath $installed).Hash
+    $lock = [IO.File]::Open($installed, "Open", "Read", "Read")
+    try {
+        $setup = (Resolve-Path -LiteralPath (Join-Path $Distribution "PeerTalk-Setup.exe")).Path
+        $proc = Start-Process -WindowStyle Hidden -PassThru -FilePath $setup -ArgumentList "/S /NOINTEGRATION /D=$root"
+        if (!$proc.WaitForExit(60000) -or !$proc.ExitCode) { throw "Expected a failed locked upgrade" }
+        if ($before -ne (Get-FileHash -LiteralPath $installed).Hash) { throw "Changed locked executable" }
+        Write-Output "PASS failed replacement preserved previous executable"
+    } finally { $lock.Dispose() }
+}
 Invoke-PeerTalkInstaller $Distribution
 $uninstall = Join-Path $root "Uninstall-PeerTalk.exe"
 $process = Start-Process -WindowStyle Hidden -PassThru -FilePath $uninstall -ArgumentList '/S'

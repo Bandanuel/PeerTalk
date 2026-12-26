@@ -10,3 +10,8 @@
 *.lock text eol=lf
 *.png binary
 *.ico binary
+*.tsv text eol=lf
+# Localized fragments intentionally carry leading and trailing spacing.
+locales/messages.tsv whitespace=-blank-at-eol
+*.inc text eol=lf
+*.java text eol=lf

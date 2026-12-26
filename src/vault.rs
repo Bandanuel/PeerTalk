@@ -48,7 +48,7 @@ pub fn display(id: EndpointId) -> String {
 pub fn parse(s: &str) -> Result<EndpointId> {
     ensure!(
         s.len() <= 4096,
-        "Вставлено слишком много текста. Скопируйте только ID."
+        crate::i18n::t("too_much_text_copy_only_the")
     );
     let cleaned: String = s
         .chars()
@@ -63,41 +63,43 @@ pub fn parse(s: &str) -> Result<EndpointId> {
             c => c.to_ascii_uppercase(),
         })
         .collect();
-    ensure!(!cleaned.is_empty(), "Вставьте полный ID собеседника.");
+    ensure!(
+        !cleaned.is_empty(),
+        crate::i18n::t("paste_the_full_contact_id")
+    );
     ensure!(
         !cleaned.contains('…') && !cleaned.contains("..."),
-        "Нужен полный ID. Попросите друга выбрать «Скопировать мой ID»."
+        crate::i18n::t("full_id_required_ask_your_friend")
     );
     let body = cleaned
         .strip_prefix("PT-")
-        .context("ID должен начинаться с PT- латинскими буквами.")?;
+        .context(crate::i18n::t("id_must_start_with_pt_in"))?;
     let code = body.replace('-', "");
     for (i, c) in code.chars().enumerate() {
         if !(c.is_ascii_uppercase() || ('2'..='7').contains(&c)) {
             let pos = i + 1;
             if matches!(c, '0' | '1' | '8' | '9') {
-                bail!("Цифра {c} на позиции {pos} недопустима. В ID используются только цифры 2–7.")
+                bail!(tf!("invalid_digit_c_at_position_pos", c, pos))
             }
             if ('\u{0400}'..='\u{052f}').contains(&c) {
-                bail!("Кириллица в позиции {pos}. Скопируйте ID с латинскими буквами.")
+                bail!(tf!("cyrillic_at_position_pos_copy_an", pos))
             }
-            bail!("Недопустимый символ в позиции {pos} после PT-. Нужны A–Z и 2–7.");
+            bail!(tf!("invalid_character_at_position_pos_after", pos));
         }
     }
     ensure!(
         code.len() == 56,
-        "Нужен полный ID. После PT- нужно 56 символов без дефисов. Сейчас {}. Скопируйте ID целиком.",
-        code.len()
+        tf!("full_id_required_expected_56_characters", code.len())
     );
     let b = BASE32_NOPAD
         .decode(code.as_bytes())
-        .context("Не удалось прочитать ID. Проверьте буквы и цифры.")?;
+        .context(crate::i18n::t("cannot_read_id_check_letters_and"))?;
     ensure!(
         b.len() == 35 && blake3::hash(&b[..32]).as_bytes()[..3] == b[32..],
-        "Контрольная сумма не совпала. Попросите собеседника скопировать ID заново."
+        crate::i18n::t("checksum_mismatch_ask_your_contact_to")
     );
     EndpointId::from_bytes(b[..32].try_into()?)
-        .map_err(|_| anyhow::anyhow!("Некорректный публичный ключ. Запросите новый ID."))
+        .map_err(|_| anyhow::anyhow!(crate::i18n::t("invalid_public_key_request_a_new")))
 }
 pub fn brief(id: &str) -> String {
     if id.starts_with("PT-") && id.len() == 66 && id.is_ascii() {
@@ -149,7 +151,7 @@ fn wrap(src: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
             )
         };
         if ok == 0 {
-            bail!("Windows не смогла открыть или защитить ключ профиля (DPAPI)")
+            bail!(crate::i18n::t("windows_could_not_open_or_protect"))
         }
         let bytes = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
         let value = Zeroizing::new(bytes.to_vec());
@@ -170,20 +172,21 @@ impl Keys {
                 !dir.join("peertalk.db").try_exists()?
                     && !dir.join("keys.new").try_exists()?
                     && path.symlink_metadata().is_err(),
-                "Отсутствует ключ существующей базы. Верните исходный ключ и папку данных или восстановите ID из .ptbackup в отдельном профиле."
+                crate::i18n::t("existing_database_key_missing_restore_the")
             );
             Self::create(dir, &random())?;
         }
         Self::existing(dir)
     }
     pub fn existing(dir: &Path) -> Result<Self> {
-        let raw=fs::read(dir.join("keys.dpapi")).context("Не удалось прочитать ключ. Проверьте права доступа или восстановите профиль из .ptbackup.")?;
+        let raw = fs::read(dir.join("keys.dpapi"))
+            .context(crate::i18n::t("cannot_read_key_check_permissions_or"))?;
         #[cfg(target_os = "linux")]
-        let hint = "Не удалось открыть ключ. Проверьте secret-tool, разблокируйте связку ключей или восстановите ID из .ptbackup.";
+        let hint = crate::i18n::t("cannot_open_key_check_secret_tool");
         #[cfg(not(target_os = "linux"))]
-        let hint = "Не удалось открыть ключ. Проверьте системное хранилище и учётную запись или восстановите ID из .ptbackup.";
+        let hint = crate::i18n::t("cannot_open_key_check_system_storage");
         let data = wrap(&raw, false).context(hint)?;
-        ensure!(data.len() == 64, "Повреждён ключ профиля");
+        ensure!(data.len() == 64, crate::i18n::t("damaged_profile_key"));
         Ok(Self {
             secret: SecretKey::from_bytes(data[..32].try_into()?),
             key: Zeroizing::new(data[32..].try_into()?),
@@ -195,7 +198,7 @@ impl Keys {
         let tmp = dir.join("keys.new");
         ensure!(
             !dir.join("keys.dpapi").try_exists()? && !dir.join("peertalk.db").try_exists()?,
-            "Нельзя заменить ключ профиля"
+            crate::i18n::t("cannot_replace_profile_key")
         );
         let data = wrap(&b, true)?;
         use std::io::Write;
@@ -219,12 +222,12 @@ pub fn seal(key: &[u8; 32], aad: &str, data: &[u8]) -> Result<Vec<u8>> {
                     aad: aad.as_bytes(),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("Ошибка шифрования"))?,
+            .map_err(|_| anyhow::anyhow!(crate::i18n::t("encryption_failed")))?,
     );
     Ok(v)
 }
 pub fn open(key: &[u8; 32], aad: &str, data: &[u8]) -> Result<Vec<u8>> {
-    ensure!(data.len() >= 40, "Повреждённая запись");
+    ensure!(data.len() >= 40, crate::i18n::t("damaged_record"));
     XChaCha20Poly1305::new(key.into())
         .decrypt(
             data[..24].into(),
@@ -233,7 +236,7 @@ pub fn open(key: &[u8; 32], aad: &str, data: &[u8]) -> Result<Vec<u8>> {
                 aad: aad.as_bytes(),
             },
         )
-        .map_err(|_| anyhow::anyhow!("Неверный пароль или данные повреждены"))
+        .map_err(|_| anyhow::anyhow!(crate::i18n::t("wrong_password_or_corrupted_data")))
 }
 #[derive(Serialize, Deserialize)]
 pub struct Backup {
@@ -249,13 +252,13 @@ impl Drop for Backup {
 fn derive(pass: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     ensure!(
         pass.chars().count() >= 12,
-        "Для копии нужно не менее 12 символов"
+        crate::i18n::t("use_at_least_12_characters_for_2")
     );
     let mut key = Zeroizing::new([0u8; 32]);
     let params = argon2::Params::new(65536, 3, 1, None).unwrap();
     argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
         .hash_password_into(pass.as_bytes(), salt, &mut key[..])
-        .map_err(|_| anyhow::anyhow!("Ошибка Argon2id"))?;
+        .map_err(|_| anyhow::anyhow!(crate::i18n::t("argon2id_error")))?;
     Ok(key)
 }
 impl Backup {
@@ -273,7 +276,7 @@ impl Backup {
     pub fn import(data: &[u8], pass: &str) -> Result<Self> {
         ensure!(
             (62..=100000).contains(&data.len()) && data.starts_with(b"PTBK01"),
-            "Неверный формат копии"
+            crate::i18n::t("invalid_backup_format")
         );
         let raw = Zeroizing::new(open(&*derive(pass, &data[6..22])?, "PTBK01", &data[22..])?);
         Ok(serde_json::from_slice(&raw)?)
@@ -310,7 +313,7 @@ impl Routes {
 pub fn invitation(key: &SecretKey, r: Routes) -> Result<String> {
     ensure!(
         !r.udp.is_empty() || !r.tcp.is_empty(),
-        "Маршруты ещё не найдены. Попробуйте через несколько секунд."
+        crate::i18n::t("no_routes_yet_try_again_in")
     );
     let raw = serde_json::to_vec(&("PeerTalk/invite/2", display(key.public()), r))?;
     let b64 = &data_encoding::BASE64URL_NOPAD;
@@ -323,7 +326,7 @@ pub fn invitation(key: &SecretKey, r: Routes) -> Result<String> {
 pub fn decode_target(text: &str) -> Result<(EndpointId, Option<Routes>)> {
     ensure!(
         text.len() <= 4096,
-        "Вставлено слишком много текста. Скопируйте только ID или приглашение."
+        crate::i18n::t("too_much_text_copy_only_the_2")
     );
     let compact: String = text
         .chars()
@@ -334,7 +337,7 @@ pub fn decode_target(text: &str) -> Result<(EndpointId, Option<Routes>)> {
     let Some(body) = compact.strip_prefix("PTI2.") else {
         return Ok((parse(text)?, None));
     };
-    let err = "Приглашение повреждено. Попросите новое.";
+    let err = crate::i18n::t("damaged_invitation_request_a_new_one");
     let (data, sig) = body.split_once('.').context(err)?;
     let raw = data_encoding::BASE64URL_NOPAD
         .decode(data.as_bytes())
@@ -356,10 +359,10 @@ pub fn decode_target(text: &str) -> Result<(EndpointId, Option<Routes>)> {
         &raw,
         &iroh::Signature::from_bytes(sig.as_slice().try_into().context(err)?),
     )
-    .context("Подпись приглашения неверна. Запросите новое приглашение.")?;
+    .context(crate::i18n::t("invalid_invitation_signature_request_a_new"))?;
     ensure!(
         r.fresh() && r.until <= chrono::Utc::now().timestamp() + 3900,
-        "Приглашение просрочено. Проверьте часы или запросите новое."
+        crate::i18n::t("invitation_expired_check_the_clock_or")
     );
     Ok((key, Some(r)))
 }

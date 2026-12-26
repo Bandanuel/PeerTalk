@@ -59,7 +59,7 @@ pub(super) async fn listen(c: &Shared, e: &Endpoint) -> Result<Vec<(bool, u16)>>
                         let mut s = accept.accept(stream).await?;
                         ensure!(
                             s.get_ref().1.alpn_protocol() == Some(TCP_ALPN),
-                            "Версия TCP"
+                            crate::i18n::t("tcp_version")
                         );
                         let cert = s
                             .get_ref()
@@ -73,7 +73,7 @@ pub(super) async fn listen(c: &Shared, e: &Endpoint) -> Result<Vec<(bool, u16)>>
                         let key = iroh::EndpointId::from_bytes(&raw)?;
                         ensure!(
                             peer(key)? == observed && key != c.db().id(),
-                            "Неверный ключ"
+                            crate::i18n::t("invalid_key")
                         );
                         Ok::<_, anyhow::Error>((s, display(key)))
                     };
@@ -100,7 +100,7 @@ pub(super) async fn connect(
         .await?;
     ensure!(
         s.get_ref().1.alpn_protocol() == Some(TCP_ALPN),
-        "Версия TCP"
+        crate::i18n::t("tcp_version")
     );
     let me = c.db().id();
     s.write_all(me.as_bytes()).await?;
@@ -174,7 +174,7 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
                 since = Instant::now();
             }
             budget += 1;
-            ensure!(budget < 180, "Лимит запросов");
+            ensure!(budget < 180, crate::i18n::t("request_limit"));
             let mut busy = false;
             if !outbound {
                 busy = process(&c, &id, &mut w, &mut r).await?;

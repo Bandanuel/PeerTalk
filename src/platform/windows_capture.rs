@@ -36,8 +36,8 @@ pub fn targets() -> Vec<Target> {
         let list = unsafe { &mut *(p as *mut Vec<Target>) };
         let r = unsafe { &*b };
         list.push(Target {
-            name: format!(
-                "Монитор {} · {} × {}",
+            name: tf!(
+                "monitor",
                 list.len() + 1,
                 r.right - r.left,
                 r.bottom - r.top
@@ -137,11 +137,17 @@ impl Source {
             .spawn()?;
         let mut source = Self {
             input: child.stdin.take(),
-            output: child.stdout.take().context("Нет вывода захвата")?,
+            output: child
+                .stdout
+                .take()
+                .context(crate::i18n::t("no_capture_output"))?,
             process: child,
         };
         PID.store(source.process.id(), std::sync::atomic::Ordering::Relaxed);
-        let input = source.input.as_mut().context("Нет канала захвата")?;
+        let input = source
+            .input
+            .as_mut()
+            .context(crate::i18n::t("no_capture_channel"))?;
         serde_json::to_writer(&mut *input, &target)?;
         input.write_all(b"\n")?;
         Ok(source)
@@ -149,7 +155,7 @@ impl Source {
     pub fn next(&mut self, small: bool, rgb: &mut Vec<u8>) -> Result<Option<(u32, u32)>> {
         self.input
             .as_mut()
-            .context("Закрыто")?
+            .context(crate::i18n::t("closed"))?
             .write_all(&[(!small) as u8])?;
         let mut head = [0; 4];
         self.output.read_exact(&mut head)?;
@@ -160,7 +166,7 @@ impl Source {
         }
         ensure!(
             (1..=1280).contains(&w) && (1..=720).contains(&h),
-            "Размер кадра"
+            crate::i18n::t("frame_size")
         );
         rgb.resize((w * h * 3) as usize, 0);
         self.output.read_exact(rgb)?;
@@ -232,7 +238,10 @@ pub fn child() -> Result<()> {
 }
 fn capture(t: Target, mut input: impl Read) -> Result<()> {
     let mut out = std::io::stdout().lock();
-    ensure!(GraphicsCaptureSession::IsSupported()?, "Нет WGC");
+    ensure!(
+        GraphicsCaptureSession::IsSupported()?,
+        crate::i18n::t("wgc_unavailable")
+    );
     let interop: IGraphicsCaptureItemInterop =
         factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     let item: GraphicsCaptureItem = unsafe {
@@ -267,7 +276,7 @@ fn capture(t: Target, mut input: impl Read) -> Result<()> {
     let surface: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dx)? }.cast()?;
     let mut size = item.Size()?;
     let valid = |w: i32, h: i32| w > 0 && h > 0 && (w as i64 * h as i64) <= 17_000_000;
-    ensure!(valid(size.Width, size.Height), "Размер");
+    ensure!(valid(size.Width, size.Height), crate::i18n::t("size"));
     let fmt = DirectXPixelFormat::B8G8R8A8UIntNormalized;
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&surface, fmt, 2, size)?;
     let session = pool.CreateCaptureSession(&item)?;
@@ -293,7 +302,7 @@ fn capture(t: Target, mut input: impl Read) -> Result<()> {
             let cur = f.ContentSize()?;
             if cur.Width != size.Width || cur.Height != size.Height {
                 f.Close()?;
-                ensure!(valid(cur.Width, cur.Height), "Размер");
+                ensure!(valid(cur.Width, cur.Height), crate::i18n::t("size"));
                 pool.Recreate(surface, fmt, 2, cur)?;
                 size = cur;
                 stage = None;
@@ -306,7 +315,7 @@ fn capture(t: Target, mut input: impl Read) -> Result<()> {
             unsafe { texture.GetDesc(&mut d) };
             ensure!(
                 d.Width == size.Width as u32 && d.Height == size.Height as u32,
-                "Размер поверхности"
+                crate::i18n::t("surface_size")
             );
             if stage.is_none() {
                 d.Usage = D3D11_USAGE_STAGING;
@@ -315,7 +324,7 @@ fn capture(t: Target, mut input: impl Read) -> Result<()> {
                 d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
                 unsafe { dev.CreateTexture2D(&d, None, Some(&mut stage))? }
             }
-            let copy = stage.as_ref().context("Кадр")?;
+            let copy = stage.as_ref().context(crate::i18n::t("frame"))?;
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             unsafe {
                 ctx.CopyResource(copy, &texture);

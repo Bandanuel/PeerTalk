@@ -21,28 +21,31 @@ use std::{
     time::{Duration, Instant},
 };
 fn enc() -> Result<OpusEncoder> {
-    let mut e =
-        OpusEncoder::new(16000, 1, Application::Voip).map_err(|_| anyhow::anyhow!("Кодек Opus"))?;
+    let mut e = OpusEncoder::new(16000, 1, Application::Voip)
+        .map_err(|_| anyhow::anyhow!(crate::i18n::t("opus_codec")))?;
     e.bitrate_bps = 22000;
     Ok(e)
 }
 fn dec() -> Result<OpusDecoder> {
-    OpusDecoder::new(16000, 1).map_err(|_| anyhow::anyhow!("Декодер Opus"))
+    OpusDecoder::new(16000, 1).map_err(|_| anyhow::anyhow!(crate::i18n::t("opus_decoder")))
 }
 fn encode(e: &mut OpusEncoder, raw: &[f32]) -> Result<Vec<u8>> {
     let mut buf = [0; 512];
     let n = e
         .encode(raw, 320, &mut buf)
-        .map_err(|_| anyhow::anyhow!("Ошибка записи Opus"))?;
+        .map_err(|_| anyhow::anyhow!(crate::i18n::t("opus_recording_error")))?;
     Ok(buf[..n].to_vec())
 }
 fn decode(d: &mut OpusDecoder, b: &[u8]) -> Result<Vec<f32>> {
-    ensure!((1..=512).contains(&b.len()), "Некорректный размер кадра");
+    ensure!(
+        (1..=512).contains(&b.len()),
+        crate::i18n::t("invalid_frame_size")
+    );
     let mut pcm = vec![0.; 320];
     let n = d
         .decode(b, 320, &mut pcm)
-        .map_err(|_| anyhow::anyhow!("Некорректный кадр Opus"))?;
-    ensure!(n == 320, "Частота Opus");
+        .map_err(|_| anyhow::anyhow!(crate::i18n::t("invalid_opus_frame")))?;
+    ensure!(n == 320, crate::i18n::t("opus_sample_rate"));
     Ok(pcm)
 }
 
@@ -105,7 +108,7 @@ impl Audio {
             let mut slot = self.record.lock().unwrap();
             ensure!(
                 slot.is_none() && self.info().is_none() && !self.test.load(Relaxed),
-                "Микрофон занят"
+                crate::i18n::t("microphone_busy_2")
             );
             *slot = Some(tx);
         }
@@ -122,7 +125,7 @@ impl Audio {
                     }
                     let mut samples = mic
                         .wait(Duration::from_secs(2))
-                        .context("Микрофон не отвечает")?;
+                        .context(crate::i18n::t("microphone_unresponsive"))?;
                     let level = filter.process(&mut samples, &opts, true);
                     c.sound.level.store(level, Relaxed);
                     let b: [f32; 320] = std::array::from_fn(|i| {
@@ -132,7 +135,7 @@ impl Audio {
                     bytes.extend((pkt.len() as u16).to_be_bytes());
                     bytes.extend(pkt);
                 }
-                ensure!(!bytes.is_empty(), "Нет звука");
+                ensure!(!bytes.is_empty(), crate::i18n::t("no_sound"));
                 c.db().attach(
                     &id,
                     "voice.ptv".into(),
@@ -155,7 +158,7 @@ impl Audio {
     }
     pub fn play(&self, c: Shared, data: Vec<u8>) {
         if self.info().is_some() || self.test.load(Relaxed) {
-            c.notice("Прослушивание доступно после завершения разговора или проверки.");
+            c.notice(crate::i18n::t("listen_after_ending_the_call_or"));
             return;
         }
         if self.playing.swap(true, Relaxed) {
@@ -173,11 +176,14 @@ impl Audio {
                     if b.is_empty() {
                         break;
                     }
-                    ensure!(b.len() > 2, "Повреждение записи");
+                    ensure!(b.len() > 2, crate::i18n::t("damaged_recording"));
                     let n = u16::from_be_bytes([b[0], b[1]]) as usize;
-                    ensure!(n + 2 <= b.len(), "Короткий кадр");
+                    ensure!(n + 2 <= b.len(), crate::i18n::t("short_frame"));
                     while buf.len() >= 5 {
-                        ensure!(std::time::Instant::now() < deadline, "Нет вывода звука");
+                        ensure!(
+                            std::time::Instant::now() < deadline,
+                            crate::i18n::t("no_audio_output")
+                        );
                         std::thread::sleep(Duration::from_millis(20));
                     }
                     if c.sound.info().is_some() || c.sound.test.load(Relaxed) {
@@ -392,7 +398,9 @@ fn signal(c: &crate::net::Core, id: &str, kind: u8, nonce: [u8; 8], packet: &[u8
         let _ = l.conn.send_datagram(frame(kind, nonce, packet).into());
     }
 }
-pub const TEXT_ONLY: &str = "Переписка доступна, звонок недоступен";
+pub fn text_only() -> &'static str {
+    crate::i18n::t("chat_available_calls_unavailable")
+}
 impl Audio {
     pub fn diagnostics(&self, c: &crate::net::Core) -> String {
         let peers = self.peers();
@@ -400,7 +408,7 @@ impl Audio {
             .keys()
             .find_map(|id| c.online(id).map(|l| (id, l.conn)));
         let Some((id, conn)) = link else {
-            return "Восстановление связи…".into();
+            return crate::i18n::t("reconnecting_3").into();
         };
         let rtt = conn
             .paths()
@@ -408,19 +416,19 @@ impl Audio {
             .find(|p| p.is_selected())
             .map(|p| p.rtt().as_millis());
         let Some(ms) = rtt else {
-            return "Поиск маршрута…".into();
+            return crate::i18n::t("finding_route").into();
         };
-        format!(
-            "{} · RTT {} мс · потери {}% · {} кбит/с · буфер {} мс · эхо {} · пропуски {}",
+        tf!(
+            "rtt_ms_loss_kbps_buffer_ms",
             c.route(id),
             ms,
             self.loss.load(Relaxed),
             self.bitrate.load(Relaxed),
             self.buffer_ms.load(Relaxed),
             if self.aec.load(Relaxed) {
-                "вкл"
+                crate::i18n::t("on_2")
             } else {
-                "выкл"
+                crate::i18n::t("off")
             },
             self.underruns.load(Relaxed)
         )
@@ -579,28 +587,34 @@ impl Audio {
         db.remote(id)?;
         ensure!(
             db.status(id) == Some(crate::db::Status::Friend),
-            "Контакт недоступен. Проверьте подтверждение дружбы."
+            crate::i18n::t("contact_unavailable_check_contact_approval")
         );
         drop(db);
         ensure!(
             c.voice_path(id),
             if c.connected(id) {
-                TEXT_ONLY
+                text_only()
             } else {
-                "Собеседник недоступен. Проверьте связь."
+                crate::i18n::t("peer_unavailable_check_connection")
             }
         );
         Ok(())
     }
     pub fn targets(&self, c: &Shared, id: &str, video: bool) -> Result<Vec<String>> {
-        ensure!(self.info().is_none(), "Уже есть звонок");
+        ensure!(self.info().is_none(), crate::i18n::t("already_in_a_call"));
         if !id.starts_with("g-") {
             Self::validate_peer(c, id)?;
             return Ok(vec![id.to_owned()]);
         }
-        ensure!(!video, "Камера доступна только в личных звонках");
+        ensure!(
+            !video,
+            crate::i18n::t("camera_available_for_private_calls_only")
+        );
         let db = c.db();
-        let room = db.rooms.get(id).context("Группа недоступна")?;
+        let room = db
+            .rooms
+            .get(id)
+            .context(crate::i18n::t("group_unavailable"))?;
         let mut peers = Vec::new();
         let mut text = false;
         for k in &room.members {
@@ -614,9 +628,9 @@ impl Audio {
         ensure!(
             !peers.is_empty(),
             if text {
-                TEXT_ONLY
+                text_only()
             } else {
-                "Нет доступных участников для звонка"
+                crate::i18n::t("no_participants_available_to_call")
             }
         );
         Ok(peers)
@@ -628,28 +642,34 @@ impl Audio {
     pub fn start(&self, c: &Shared, label: String, ids: Vec<String>, video: bool) -> Result<()> {
         ensure!(
             !ids.is_empty() && ids.len() <= 7 && (!video || ids.len() == 1),
-            "Проверьте список участников"
+            crate::i18n::t("check_participants")
         );
         for (i, k) in ids.iter().enumerate() {
             Self::validate_peer(c, k)?;
-            ensure!(!ids[..i].contains(k), "Участник уже выбран");
+            ensure!(
+                !ids[..i].contains(k),
+                crate::i18n::t("participant_already_selected")
+            );
             if label.starts_with("g-") {
-                ensure!(c.db().room_access(&label, k), "Участник вышел из группы")
+                ensure!(
+                    c.db().room_access(&label, k),
+                    crate::i18n::t("member_left_the_group")
+                )
             }
         }
         ensure!(
             label.starts_with("g-") || ids.contains(&label),
-            "Проверьте адресата звонка"
+            crate::i18n::t("check_the_call_recipient")
         );
         self.begin(c, label, ids, random(), 1, video)
     }
     pub fn invite(&self, c: &Shared, id: String) -> Result<()> {
         Self::validate_peer(c, &id)?;
         let mut guard = self.call.lock().unwrap();
-        let v = guard.as_mut().context("Нет разговора")?;
+        let v = guard.as_mut().context(crate::i18n::t("no_active_call"))?;
         ensure!(
             v.stage != 2 && !v.video && v.peers.len() < 7 && !v.peers.contains_key(&id),
-            "Приглашение недоступно"
+            crate::i18n::t("invitation_unavailable")
         );
         v.departed.remove(&id);
         v.peers.insert(id, Peer::new(true));
@@ -668,12 +688,12 @@ impl Audio {
     ) -> Result<()> {
         ensure!(
             !self.recording() && !self.test.load(Relaxed),
-            "Сначала остановите проверку или запись."
+            crate::i18n::t("stop_testing_or_recording_first")
         );
         let (tx, rx) = mpsc::sync_channel(80);
         {
             let mut slot = self.call.lock().unwrap();
-            ensure!(slot.is_none(), "Уже есть звонок");
+            ensure!(slot.is_none(), crate::i18n::t("already_in_a_call"));
             if stage == 2 {
                 ensure!(
                     !self
@@ -682,7 +702,7 @@ impl Audio {
                         .unwrap()
                         .iter()
                         .any(|(k, t)| *k == nonce && t.elapsed().as_secs() < 60),
-                    "Звонок завершён"
+                    crate::i18n::t("call_ended")
                 );
             }
             self.underruns.store(0, Relaxed);
@@ -710,7 +730,7 @@ impl Audio {
             });
         }
         if stage == 2 {
-            (c.emit)(Event::Alert("Входящий звонок"))
+            (c.emit)(Event::Alert(crate::i18n::t("incoming_call_2")))
         }
         c.changed();
         let c = c.clone();
@@ -753,7 +773,7 @@ impl Audio {
             .filter(|v| {
                 v.stage == 2 && v.peer == id && data_encoding::HEXLOWER.encode(&v.nonce) == ticket
             })
-            .context("Входящий звонок уже завершён")?;
+            .context(crate::i18n::t("incoming_call_already_ended"))?;
         if accept {
             v.stage = 3;
             v.started = Instant::now();
@@ -820,7 +840,7 @@ impl Audio {
                     self.end_if(c, Some(&data_encoding::HEXLOWER.encode(&n)))
                 } else {
                     c.changed();
-                    c.notice("Участник вышел из разговора")
+                    c.notice(crate::i18n::t("participant_left_the_call"))
                 }
             } else if slot.as_ref().is_none_or(|v| v.nonce != n) {
                 // Reliable control and datagrams can arrive out of order.
@@ -938,12 +958,12 @@ impl Audio {
         drop(slot);
         if msg.share && self.sharing.load(Relaxed) && id < me.as_str() {
             self.stop_share();
-            c.notice("Другой участник начал показ экрана");
+            c.notice(crate::i18n::t("another_participant_started_sharing"));
         }
         if joined {
             c.changed();
             if self.peers().len() > 1 {
-                c.notice("Участник подключился")
+                c.notice(crate::i18n::t("participant_joined"))
             }
         }
     }
@@ -961,17 +981,20 @@ impl Audio {
         let v = slot
             .as_mut()
             .filter(|v| v.nonce == n)
-            .context("Звонок завершён")?;
+            .context(crate::i18n::t("call_ended"))?;
         // Keep the last recipient until end_if can send the cancellation.
         let now = Instant::now();
         let active = |p: &Peer| {
             now.saturating_duration_since(p.seen).as_secs() < if p.joined { 55 } else { 35 }
         };
-        ensure!(v.peers.values().any(active), "Нет ответа от участников");
+        ensure!(
+            v.peers.values().any(active),
+            crate::i18n::t("no_reply_from_participants")
+        );
         v.peers.retain(|_, p| active(p));
         let stage = v.stage;
         if v.peers.keys().all(|k| !c.voice_path(k)) && v.peers.keys().any(|k| c.connected(k)) {
-            bail!(TEXT_ONLY)
+            bail!(text_only())
         }
         if stage == 2 {
             return Ok(stage);

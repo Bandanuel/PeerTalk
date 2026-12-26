@@ -1,3 +1,4 @@
+import { Language } from "locale.slint";
 import { LineEdit } from "std-widgets.slint";
 export component Label inherits Text {
     font-size: 14px; color: #36412e; vertical-alignment: center;
@@ -30,7 +31,7 @@ export component Button inherits Rectangle {
         }
     }
     if keys.has-focus: Rectangle {border-color:#4f7528;border-width:2px;border-radius:5px;}
-    accessible-role: button; accessible-label:title==""?hint:title; accessible-action-default => { if root.enabled {root.clicked();} }
+    accessible-role: button; accessible-label:title==""?hint:title; accessible-action-default => { if root.enabled && !root.locked {root.clicked();} }
     height: 34px; min-width: inner.min-width + 16px; preferred-width: inner.preferred-width + 24px;
     border-radius: 5px; border-width: 1px;
     border-color: !enabled ? #dce2d7 : flat && !touch.has-hover ? transparent : berry ? #c64662 : green ? #5d863b : touch.has-hover ? #9db885 : #c0ceb1;
@@ -69,12 +70,12 @@ export component Field inherits Rectangle {
         accepted(t)=>{root.enter();} edited(t)=>{root.edited();}
         key-pressed(e)=>{
             if(e.modifiers.control && !e.modifiers.alt) {
-                if(e.text=="ф"){self.select-all();return accept;}
-                if(e.text=="м"){self.paste();return accept;}
-                if(e.text=="с" && !root.secret){self.copy();return accept;}
-                if(e.text=="ч" && !root.secret){self.cut();return accept;}
-                if(e.text=="я" && !e.modifiers.shift){self.undo();return accept;}
-                if(e.text=="н" || (e.text=="я" && e.modifiers.shift)){self.redo();return accept;}
+                if(e.text==Language.msg-f){self.select-all();return accept;}
+                if(e.text==Language.msg-m){self.paste();return accept;}
+                if(e.text==Language.msg-s && !root.secret){self.copy();return accept;}
+                if(e.text==Language.msg-h && !root.secret){self.cut();return accept;}
+                if(e.text==Language.msg-i && !e.modifiers.shift){self.undo();return accept;}
+                if(e.text==Language.msg-n || (e.text==Language.msg-i && e.modifiers.shift)){self.redo();return accept;}
             }
             reject
         }
