@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.0-beta.3 · test build
+
+- Separate diagnostics for DNS, Pkarr, DHT, relay selection, transport and contact receipt. Retry failed negotiation over the other available transport.
+- Public IP publication in direct-only mode requires explicit consent. Custom Pkarr can optionally use the default services as well.
+- Public ID lookup remains unreliable. See [first-contact tests](ROUTING_AUDIT.md) before deployment.
+
 ## 0.5.0-beta.2 · test build
 
 - Friend links, QR codes, local mDNS codes and optional signed network invitations with one-hour route hints. Legacy full IDs and PTI2 remain valid.

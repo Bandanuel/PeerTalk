@@ -125,7 +125,7 @@ def build(binary, runtime, dest):
     image.write_bytes(stub + squash({"AppRun": executable, "peertalk.desktop": desktop,
                                      "peertalk.png": icon, ".DirIcon": icon, **notices}))
     image.chmod(0o755)
-    package = dest / f"peertalk_{VERSION}_amd64.deb"
+    package = dest / f"peertalk_{VERSION.replace('~', '.')}_amd64.deb"
     package.write_bytes(deb({"usr/bin/peertalk": executable,
                              "usr/share/applications/peertalk.desktop": desktop,
                              "usr/share/icons/hicolor/64x64/apps/peertalk.png": icon,

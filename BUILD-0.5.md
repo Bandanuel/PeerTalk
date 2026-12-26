@@ -1,4 +1,4 @@
-# Сборка и проверка PeerTalk 0.5.0-beta.2
+# Сборка и проверка PeerTalk 0.5.0-beta.3
 
 Команды выполняются в каталоге Cargo.toml. Используйте Rust 1.100.1 со стандартными средствами rustfmt и clippy, Python 3.11+ и C/C++ компилятор для целевой платформы. Cargo.lock фиксирует Rust-зависимости. Источники libopus и SpeexDSP находятся в vendor. Сборке нужен доступ к реестрам при первом запуске. Старый файл BUILD.md описывает предыдущие версии.
 
@@ -56,14 +56,14 @@ cargo build --release --locked --bin peertalk
 cargo test --release --locked --bin peertalk
 curl -fLsS -H "Accept: application/octet-stream" https://api.github.com/repos/AppImage/type2-runtime/releases/assets/657374641 -o runtime-x86_64
 python3 packaging/linux.py target/release/peertalk runtime-x86_64 dist
-dpkg-deb --info dist/peertalk_0.5.0~beta.2_amd64.deb
+dpkg-deb --info dist/peertalk_0.5.0.beta.3_amd64.deb
 dist/PeerTalk-x86_64.AppImage --appimage-extract
 cmp target/release/peertalk squashfs-root/AppRun
 ```
 
 Для тестов нужен сеанс D-Bus с разблокированным Secret Service. Используйте отдельную тестовую связку ключей. Для независимой проверки установите в виртуальную среду PySquashfsImage==0.9.0 и запустите python3 qa/linux_packages.py target/release/peertalk runtime-x86_64 dist. Упаковщик проверяет SHA-256 загрузчика AppImage. Если upstream заменит временный артефакт, потребуется сверить новую версию по официальным данным и обновить закреплённую ссылку и хеш.
 
-Для запуска DEB откройте терминал в папке пакета и выполните sudo apt install ./peertalk_0.5.0~beta.2_amd64.deb. Для AppImage выполните chmod +x PeerTalk-x86_64.AppImage и ./PeerTalk-x86_64.AppImage. Без FUSE используйте --appimage-extract-and-run. В AppImage включено приложение, системные службы и библиотеки берутся из ОС.
+Для запуска DEB откройте терминал в папке пакета и выполните sudo apt install ./peertalk_0.5.0.beta.3_amd64.deb. Для AppImage выполните chmod +x PeerTalk-x86_64.AppImage и ./PeerTalk-x86_64.AppImage. Без FUSE используйте --appimage-extract-and-run. В AppImage включено приложение, системные службы и библиотеки берутся из ОС.
 
 - Обязательны ALSA, fontconfig, libxkbcommon, графическая сессия и secret-tool с работающим Secret Service. Для диалогов установите zenity или kdialog.
 - Для трея нужны gdbus и StatusNotifierWatcher, для уведомлений notify-send. При отсутствии трея закрытие завершает приложение.
