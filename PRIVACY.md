@@ -1,4 +1,4 @@
-# PeerTalk privacy notice · 0.5.0-beta.1
+# PeerTalk privacy notice · 0.5.0-beta.2
 
 [Русский](PRIVACY.ru.md) · [Security contact](SECURITY.md)
 
@@ -13,3 +13,9 @@ PeerTalk creates a local identity without account registration. The client store
 - Export contains the identity secret, name and avatar. Protect the export with a unique password, stored separately. There is no central password recovery. Transfer one identity between devices with the previous copy offline.
 
 This notice describes the reviewed client. Operator contact details, jurisdiction-specific obligations and publication disclosures need owner review before distribution.
+
+## Sharing contacts
+
+The friend link and QR contain a public key and checksum. The stable nearby code can link sightings of the same device. The lookup matches locally without submitting the code to a server. A network invitation adds addresses and can identify a built-in relay. Its one-hour expiry does not erase copies. QR readers and clipboard sync may keep copies. Android uses the Wi-Fi multicast permission when adding a friend or displaying your own ID.
+
+To handle cancellation before delivery the profile keeps up to 256 local sender tags and encrypted operation revisions. Diagnostic exports contain the version, platform, counters and UTC timestamps. Keys, IDs, IP addresses, message text and invitations are excluded.

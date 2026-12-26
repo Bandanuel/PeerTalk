@@ -116,7 +116,7 @@ pub fn state(c: &Shared, id: &str, revision: usize, rev: usize) -> Result<Value>
         }
         rows.push(
             json!({"id":k,"name":label(&db,k),"status":format!("{:?}",t.status),
-            "route":if c.connected(k)&&!c.voice_path(k){crate::sound::text_only()}else{c.peer_status(k)},"unread":db.count(k,false,0)?,"online":c.voice_path(k)}),
+            "route":if c.connected(k)&&!c.voice_path(k){crate::sound::text_only()}else{c.request_status(k,t.status)},"unread":db.count(k,false,0)?,"online":c.voice_path(k)}),
         )
     }
     for (k, r) in &db.rooms {
@@ -128,6 +128,7 @@ pub fn state(c: &Shared, id: &str, revision: usize, rev: usize) -> Result<Value>
         "route":tf!("group",r.members.len()),"unread":db.count(k,false,0)?}),
         )
     }
+    rows.sort_by_key(|v| v["status"] != "Incoming");
     v["rows"] = json!(rows);
     v["me"] = json!(me);
     v["name"] = json!(db.profile.name);

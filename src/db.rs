@@ -99,6 +99,8 @@ pub struct SyncState {
     pub alias: String,
     pub last_seen: i64,
     pub route: Option<Routes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_hint: Option<(u8, i64)>,
 }
 impl SyncState {
     pub fn advance(&mut self) {
@@ -283,7 +285,8 @@ impl Db {
         );
         sql.execute_batch(
             "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-768;
-   CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, data BLOB NOT NULL);",
+   CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, data BLOB NOT NULL);
+   CREATE TABLE IF NOT EXISTS withdrawn(peer BLOB PRIMARY KEY,revision BLOB NOT NULL);",
         )?;
         let mut rooms = BTreeMap::new();
         let mut contacts = BTreeMap::new();
@@ -401,6 +404,46 @@ impl Db {
         self.profile = p;
         Ok(())
     }
+    // A cancellation can win a race against the first Offer on another path.
+    // Keep a bounded, profile-private watermark outside the 300-contact quota.
+    pub fn withdrawn(&self, id: &str, revision: u64, record: bool) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let peer = blake3::keyed_hash(&self.keys.key, id.as_bytes());
+        let prev = self
+            .sql
+            .query_row(
+                "SELECT revision FROM withdrawn WHERE peer=?",
+                [peer.as_bytes().as_slice()],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?;
+        if let Some(data) = prev {
+            let last = u64::from_be_bytes(
+                open(&self.keys.key, &format!("withdrawn/{id}"), &data)?
+                    .as_slice()
+                    .try_into()?,
+            );
+            if record && revision <= last {
+                return Ok(());
+            }
+            ensure!(revision > last, crate::i18n::t("outdated_action"));
+        }
+        if record {
+            let tx = self.sql.unchecked_transaction()?;
+            let sealed = seal(
+                &self.keys.key,
+                &format!("withdrawn/{id}"),
+                &revision.to_be_bytes(),
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO withdrawn VALUES(?,?)",
+                params![peer.as_bytes().as_slice(), sealed],
+            )?;
+            tx.execute("DELETE FROM withdrawn WHERE rowid IN (SELECT rowid FROM withdrawn ORDER BY rowid DESC LIMIT -1 OFFSET 256)",[])?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
     pub fn set(&mut self, id: &str, c: Contact) -> Result<()> {
         self.remote(id)?;
         ensure!(
@@ -442,6 +485,7 @@ impl Db {
         if status == Status::Removed {
             c.sync.alias.clear();
             c.sync.route = None;
+            c.sync.relay_hint = None;
             c.verified = false;
         }
         c.status = status;
@@ -459,7 +503,7 @@ impl Db {
         Ok(id.to_owned())
     }
     pub fn preview_target(&self, s: &str) -> Result<String> {
-        let (key, route) = decode_target(s)?;
+        let (key, route, _) = invite::decode(s)?;
         let id = display(key);
         self.remote(&id)?;
         match self.status(&id) {
@@ -477,7 +521,7 @@ impl Db {
         }
     }
     pub fn add(&mut self, s: &str) -> Result<String> {
-        let (key, route) = decode_target(s)?;
+        let (key, route, via) = invite::decode(s)?;
         let id = display(key);
         ensure!(key != self.id(), crate::i18n::t("this_is_your_own_id"));
         let mut contact = self.contacts.get(&id).cloned().unwrap_or_else(|| Contact {
@@ -510,6 +554,7 @@ impl Db {
             contact.sync.advance();
         }
         if let Some(r) = route {
+            contact.sync.relay_hint = (via != 0).then_some((via, r.until));
             contact.sync.route = Some(r);
         }
         self.set(&id, contact)?;

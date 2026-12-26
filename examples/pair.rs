@@ -54,7 +54,10 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
     ensure!(parse(&id)? == me);
     ensure!(parse(&(id.clone() + "A")).is_err());
     let mut p = db.profile.clone();
-    p.lan_only = matches!(mode.as_str(), "direct" | "lan" | "tcp" | "both" | "invite");
+    p.lan_only = matches!(
+        mode.as_str(),
+        "direct" | "lan" | "tcp" | "stale" | "both" | "invite"
+    );
     p.direct_only = mode == "strict";
     if mode == "bad-relay" {
         p.relay = "https://127.0.0.1:1/".into();
@@ -89,7 +92,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
         _ => (),
     });
     let ep = start_with(core.clone(), mode == "relay").await?;
-    if mode == "relay" || mode == "public" {
+    if matches!(mode.as_str(), "relay" | "public" | "tcp" | "stale") {
         let c = core.clone();
         let side = role.clone();
         tokio::spawn(async move {
@@ -101,7 +104,9 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
                 for line in c.timeline("").lines().rev().take(5) {
                     let mut fields = line.split_whitespace();
                     if let (Some(time), Some(event)) = (fields.next(), fields.next())
-                        && event.bytes().all(|x| x.is_ascii_uppercase() || x == b'_')
+                        && event
+                            .bytes()
+                            .all(|x| x.is_ascii_uppercase() || x.is_ascii_digit() || x == b'_')
                     {
                         println!("{time} {side} {event}");
                     }
@@ -115,24 +120,37 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
             .context("Relay offline")?
     }
     let addr = ep.addr();
+    let mut silent_udp = None;
     let extra = if matches!(
         mode.as_str(),
-        "tcp" | "both" | "invite" | "strict" | "bad-relay"
+        "tcp" | "stale" | "both" | "invite" | "strict" | "bad-relay"
     ) {
-        if mode == "tcp" {
-            let route = Routes {
-                until: chrono::Utc::now().timestamp() + 3600,
-                udp: vec![],
-                tcp: addr
-                    .ip_addrs()
-                    .filter(|ip| ip.is_ipv4())
-                    .map(|ip| std::net::SocketAddr::new(ip.ip(), core.mode.tcp_port))
-                    .collect(),
-            };
+        if mode == "tcp" || mode == "stale" {
+            // Use the actual bound ports, including the ephemeral fallback.
+            until(|| core.route_link().is_ok(), "invitation available").await?;
+            let (_, hints, _) = invite::decode(&core.route_link()?)?;
+            let mut route = hints.context("no candidate")?;
+            ensure!(!route.tcp.is_empty(), "no listening TCP candidate");
+            if route.tcp.iter().any(|s| s.port() != core.mode.tcp_port) {
+                println!("OK dynamic TCP port")
+            }
+            route.udp.clear();
+            if mode == "stale" {
+                // A local UDP socket consumes no packets and cannot answer QUIC.
+                let mut silent = route.tcp[0];
+                silent.set_port(0);
+                let sock = std::net::UdpSocket::bind(silent)?;
+                route.udp.push(sock.local_addr()?);
+                silent_udp = Some(sock);
+            }
             invitation(&core.db().keys.secret, route)?
         } else {
-            core.invite()?
+            core.route_link()?
         }
+    } else if mode == "lan" {
+        invite::nearby_code(me)
+    } else if mode == "auto" || mode == "public" {
+        invite::link(me)
     } else if mode == "direct" {
         addr.ip_addrs()
             .find(|ip| ip.is_ipv4())
@@ -178,26 +196,49 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
         }
     }
     if a || mode == "both" {
-        core.db().add(if route.starts_with("PTI2.") {
-            route
-        } else {
-            peer
-        })?;
-        core.wake(peer)
+        let input =
+            if route.starts_with("PTI2.") || route.starts_with("peertalk://") || mode == "lan" {
+                route
+            } else {
+                peer
+            };
+        let t = Instant::now();
+        if mode == "lan" {
+            until(
+                || core.preview_request(input).is_ok(),
+                "nearby code resolved by mDNS",
+            )
+            .await?;
+        }
+        let preview = core.preview_request(input).unwrap_or_default();
+        ensure!(core.request(input, &preview)? == peer);
+        if mode != "both" {
+            until(
+                || {
+                    matches!(
+                        core.db().status(peer),
+                        Some(Status::Delivered | Status::Accepting | Status::Friend)
+                    )
+                },
+                "authenticated receipt",
+            )
+            .await?;
+            println!(
+                "OK elapsed_to_receipt_ms={} (90ms sampling)",
+                t.elapsed().as_millis()
+            );
+        }
     } else {
         until(
             || core.db().status(peer) == Some(Status::Incoming),
             "contact request",
         )
         .await?;
-        if route.starts_with("PTI2.") {
-            core.db().add(route)?;
-            core.wake(peer);
-        } else {
-            core.update(peer, Status::Friend)?;
-        }
+        // No reverse invitation is injected here.
+        core.update(peer, Status::Friend)?;
     }
     until(|| core.connected(peer), "authenticated session").await?;
+    drop(silent_udp);
     ensure!(core.db().status(peer) == Some(Status::Friend));
     ensure!(core.db().contacts.len() == 1);
     println!(
@@ -205,7 +246,7 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
         chrono::Utc::now().format("%FT%T%.3fZ"),
         core.route(peer)
     );
-    if mode == "tcp" {
+    if mode == "tcp" || mode == "stale" {
         ensure!(core.route(peer).contains("TCP"));
         ensure!(!core.voice_path(peer));
         ensure!(core.sound.dial(&core, peer, false).unwrap_err().to_string() == sound::text_only());
@@ -403,7 +444,7 @@ async fn restart(dir: PathBuf, mode: String) -> Result<()> {
 async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let dir = PathBuf::from(args.next().context(
-        "pair <new test directory> direct|lan|relay|auto|public|tcp|both|invite|strict|bad-relay",
+        "pair <new test directory> direct|lan|relay|auto|public|tcp|stale|both|invite|strict|bad-relay",
     )?);
     let mode = args.next().unwrap_or("direct".into());
     if let Some(role) = args.next() {

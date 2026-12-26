@@ -1,4 +1,6 @@
 //! Local vault. A random data key and the Ed25519 seed are protected by the native credential store.
+#[path = "invite.rs"]
+pub mod invite;
 use anyhow::{Context, Result, bail, ensure};
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305,

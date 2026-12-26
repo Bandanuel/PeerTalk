@@ -1,4 +1,4 @@
-# Сборка и проверка PeerTalk 0.5.0-beta.1
+# Сборка и проверка PeerTalk 0.5.0-beta.2
 
 Команды выполняются в каталоге Cargo.toml. Используйте Rust 1.100.1 со стандартными средствами rustfmt и clippy, Python 3.11+ и C/C++ компилятор для целевой платформы. Cargo.lock фиксирует Rust-зависимости. Источники libopus и SpeexDSP находятся в vendor. Сборке нужен доступ к реестрам при первом запуске. Старый файл BUILD.md описывает предыдущие версии.
 
@@ -56,14 +56,14 @@ cargo build --release --locked --bin peertalk
 cargo test --release --locked --bin peertalk
 curl -fLsS -H "Accept: application/octet-stream" https://api.github.com/repos/AppImage/type2-runtime/releases/assets/657374641 -o runtime-x86_64
 python3 packaging/linux.py target/release/peertalk runtime-x86_64 dist
-dpkg-deb --info dist/peertalk_0.5.0~beta.1_amd64.deb
+dpkg-deb --info dist/peertalk_0.5.0~beta.2_amd64.deb
 dist/PeerTalk-x86_64.AppImage --appimage-extract
 cmp target/release/peertalk squashfs-root/AppRun
 ```
 
 Для тестов нужен сеанс D-Bus с разблокированным Secret Service. Используйте отдельную тестовую связку ключей. Для независимой проверки установите в виртуальную среду PySquashfsImage==0.9.0 и запустите python3 qa/linux_packages.py target/release/peertalk runtime-x86_64 dist. Упаковщик проверяет SHA-256 загрузчика AppImage. Если upstream заменит временный артефакт, потребуется сверить новую версию по официальным данным и обновить закреплённую ссылку и хеш.
 
-Для запуска DEB откройте терминал в папке пакета и выполните sudo apt install ./peertalk_0.5.0~beta.1_amd64.deb. Для AppImage выполните chmod +x PeerTalk-x86_64.AppImage и ./PeerTalk-x86_64.AppImage. Без FUSE используйте --appimage-extract-and-run. В AppImage включено приложение, системные службы и библиотеки берутся из ОС.
+Для запуска DEB откройте терминал в папке пакета и выполните sudo apt install ./peertalk_0.5.0~beta.2_amd64.deb. Для AppImage выполните chmod +x PeerTalk-x86_64.AppImage и ./PeerTalk-x86_64.AppImage. Без FUSE используйте --appimage-extract-and-run. В AppImage включено приложение, системные службы и библиотеки берутся из ОС.
 
 - Обязательны ALSA, fontconfig, libxkbcommon, графическая сессия и secret-tool с работающим Secret Service. Для диалогов установите zenity или kdialog.
 - Для трея нужны gdbus и StatusNotifierWatcher, для уведомлений notify-send. При отсутствии трея закрытие завершает приложение.
@@ -88,3 +88,18 @@ bash packaging/android.sh
 3. Для аудита выполните cargo install cargo-audit --version 0.23.0 --locked и cargo audit. Предупреждения о сопровождении перечислены в отчёте. Набор уведомлений меняется при обновлениях базы.
 4. Проверяйте подписанные файлы в уже доверенной копии PeerTalk через «О программе → Проверить файл обновления». Сохраните файл .sig рядом с оригиналом и оставьте имя без изменений. Для проверки полного каталога задайте PT_SIGNED_TEST_DIR и выполните cargo test --release --locked --bin peertalk -- signed_packages --ignored. В тесте проверяются также изменённое содержимое, отсутствующая и неверная подписи. Файл src/release.pub содержит только открытый ключ.
 5. В GitHub Actions настроены четыре задания. Автоматической публикации релиза и доступа к приватному ключу нет. Сборки CI предназначены для тестирования. Одинаковые версии исходников и инструментов позволяют повторить процесс. Побайтовая идентичность EXE и APK из разных окружений не подтверждалась.
+
+## Контакты в beta.2
+
+Изолированные пары запускаются на тестовом компьютере с рабочим сетевым интерфейсом. В каждом вызове нужен новый пустой путь, который программа создаст сама. Папки содержат тестовые профили и адреса. Не включайте их в публикации.
+
+```powershell
+cargo test --release --locked --bin peertalk friend_cycles -- --ignored --nocapture
+cargo build --release --locked --example pair
+foreach ($mode in 'lan','auto','tcp','stale','both','invite','strict','bad-relay','direct','public','relay') {
+    $dir = Join-Path $env:TEMP ("peertalk-qa-" + [guid]::NewGuid())
+    & ./target/release/examples/pair.exe $dir $mode
+}
+```
+
+Для проверок интерфейса соберите отдельные Windows EXE с функцией `ui-audit` на beta.1 и beta.2. Задайте пути через `PT_PREVIOUS_AUDIT` и `PT_AUDIT_EXE`. Выполните `python -X utf8 qa/profiles.py`, `python -X utf8 qa/friend_upgrade.py` и `python -X utf8 qa/locale_ui.py`. Не распространяйте EXE с включённым `ui-audit`.

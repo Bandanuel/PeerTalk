@@ -1,12 +1,12 @@
 <img src="ui/logo.svg" width="88" alt="PeerTalk">
 
-# PeerTalk 0.5.0-beta.1
+# PeerTalk 0.5.0-beta.2
 
-[Русский](README.ru.md) · [Releases](https://github.com/Bandanuel/PeerTalk/releases) · [Build](BUILD-0.5.md) · [Test report](RELEASE_REPORT.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md)
+[Русский](README.ru.md) · [Releases](https://github.com/Bandanuel/PeerTalk/releases) · [Build](BUILD-0.5.md) · [Friend request tests](FRIENDS_REPORT.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md)
 
 PeerTalk is a lightweight native messenger for small groups of friends. Create a local profile, share an ID and approve a contact request. No phone number, central account or personal server is required. Both clients need to be running for delivery.
 
-**Windows Beta for testing.** Linux and Android are experimental. Public discovery and relay connectivity have failed intermittently in local tests. Cross-network calls and messaging in Russia remain unverified. Choose the [0.5.0-beta.1 pre-release](https://github.com/Bandanuel/PeerTalk/releases/tag/v0.5.0-beta.1) for these instructions.
+**Test build.** Windows Beta, experimental Linux and Android. Public lookup and relay access have been intermittent. Cross-platform connectivity in Russia without a VPN remains unverified. [Friend request test report](FRIENDS_REPORT.md).
 
 ![A conversation in PeerTalk](release-materials/screenshots/windows/en/chat.png)
 
@@ -20,7 +20,7 @@ PeerTalk is a lightweight native messenger for small groups of friends. Create a
 | Platform | Install and requirements |
 | --- | --- |
 | Windows x64 · Beta | Windows 10/11 target. Run `PeerTalk-Setup.exe` for a per-user installation, or put `PeerTalk.exe` alone in a writable folder. Installer and portable profiles have separate locations. Windows 10 requires separate testing. |
-| Linux x86_64 · Experimental | glibc 2.35+, ALSA, X11 or Wayland, fontconfig, libxkbcommon, unlocked Secret Service with `secret-tool`, Zenity or KDialog. Install with `sudo apt install ./peertalk_0.5.0~beta.1_amd64.deb` or run `chmod +x PeerTalk-x86_64.AppImage` and `./PeerTalk-x86_64.AppImage`. Additional portal and multimedia packages are listed in [Build](BUILD-0.5.md). |
+| Linux x86_64 · Experimental | glibc 2.35+, ALSA, X11 or Wayland, fontconfig, libxkbcommon, unlocked Secret Service with `secret-tool`, Zenity or KDialog. Install with `sudo apt install ./peertalk_0.5.0~beta.2_amd64.deb` or run `chmod +x PeerTalk-x86_64.AppImage` and `./PeerTalk-x86_64.AppImage`. Additional portal and multimedia packages are listed in [Build](BUILD-0.5.md). |
 | Android ARM64 · Experimental | Android 9+ (API 28). For isolated tests only, use the test-signed APK on a spare device. Check the signing identity before an upgrade. Do not uninstall to bypass a signature mismatch. Mobile controls and media support differ from desktop. |
 
 Check origin and [signatures](SECURITY.md) before opening any package. Exit the tray app before upgrading. Preserve the entire profile folder and export an encrypted identity backup first. The installer leaves profile data on disk when removed.
@@ -28,8 +28,8 @@ Check origin and [signatures](SECURITY.md) before opening any package. Exit the 
 ## First conversation
 
 1. Open **App → My profile** and set your name. The first launch uses Russian on Russian systems and English elsewhere. Change it under **Settings → English / Русский** and fully quit and reopen on desktop.
-2. Choose **My ID** and copy the full ID. Send it privately. The other person chooses **Add a friend**, pastes the full ID and sends a request. Verify the ID or fingerprint over another trusted channel and accept. A shortened label is insufficient.
-3. Send a message each way. If delivery stalls, check **Network** on each side, compare UTC events and retry. An online relay alone does not establish a peer connection. A fresh signed invitation may help and exposes network addresses. It expires after one hour.
+2. Open **My ID** and copy the friend link or show the QR code. Your friend can use an external scanner and paste its text into **Add a friend**. A 16-character code also works on the same local network with mDNS enabled. Full IDs and older PTI2 invitations still work. Verify the full ID over a trusted channel before accepting.
+3. Wait for delivery, accept the request and message each other. If lookup fails, try **My ID → Full ID and network invitation**. Share this one-hour invitation privately as it may contain IP addresses. Compare UTC events under **Network** on both clients.
 4. In **App → Voice and video** choose devices and test with headphones. Select an online contact or group, press **Call** and have others answer. Both sides must hear speech. The TCP/TLS fallback carries chat only.
 5. During a call choose **Screen**, select a window or monitor, inspect the preview, then choose **Share**. Hide sensitive content first. Optional Windows audio includes the entire playback mix. Use **Stop** to end sharing separately.
 
@@ -39,7 +39,7 @@ Check origin and [signatures](SECURITY.md) before opening any package. Exit the 
 
 ## Architecture and limits
 
-Rust and Slint on desktop, Java and Rust on Android. Iroh negotiates authenticated QUIC connections using protocol 3 with legacy protocol 2 support. Local mDNS, public discovery, DHT and relays can help find peers. A reachable authenticated TCP/TLS route can keep messages moving. Direct-only disables relays and still allows public discovery. Local-only limits discovery and routing. Strict NAT and unavailable services can prevent a connection.
+Rust and Slint on desktop, Java and Rust on Android. Iroh negotiates authenticated QUIC connections using protocol 4 with fallback to 3 or 2. TCP/TLS supports 3 and 2. Local mDNS, public discovery, DHT and relays can help find peers. A reachable authenticated TCP/TLS route can keep messages moving. Direct-only disables relays and still allows public discovery. Local-only limits discovery and routing. Strict NAT and unavailable services can prevent a connection.
 
 Local storage uses SQLite with encrypted payloads and separate protected keys. Peer addresses, timing, identifiers and other metadata have different exposure from message contents. Read the [threat model](THREAT_MODEL.md) before sharing sensitive information. No cloud mailbox or multi-device synchronization.
 

@@ -12,6 +12,9 @@ export component Main inherits Window {
     in-out property <string> me;
     in-out property <image> my-pic;
     in-out property <string> my-id;
+    in property <string> nearby-code;
+    in property <image> link-qr;
+    private property <bool> advanced-id;
     in-out property <string> mini-id;
     in-out property <string> network;
     in-out property <bool> running;
@@ -313,13 +316,13 @@ export component Main inherits Window {
                         VerticalLayout{padding:12px;spacing:10px;alignment:center;
                             if !root.short-window:Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:76px;height:76px;}
                             Label{text:root.peer.status==1?Language.msg-contact_request:root.peer.status==3?Language.msg-contact_blocked:root.peer.sub;wrap:word-wrap;font-size:18px;font-weight:600;horizontal-alignment:center;}
-                            Label{text:root.peer.status==0 || root.peer.status==6?root.detail+Language.msg-retrying_automatically_if_this_continues_exchange:root.peer.status==1?Language.msg-verify_the_id_before_accepting:Language.msg-messaging_disabled;wrap:word-wrap;horizontal-alignment:center;color:#718065;}
+                            Label{text:root.peer.status==0?(root.peer.sub==Language.msg-request_received?Language.msg-request_receipt:Language.msg-request_saved):root.peer.status==6?Language.msg-request_confirm:root.peer.status==1?Language.msg-verify_the_id_before_accepting:Language.msg-messaging_disabled;wrap:word-wrap;horizontal-alignment:center;color:#718065;}
                             if root.peer.status==9:Button{title:Language.msg-join_group;green:true;clicked=>{root.act("join");}}
                             if root.peer.status==9:Button{title:Language.msg-decline;clicked=>{root.act("leave");}}
                             if root.peer.status==1:Button{locked:root.panel!="";title:Language.msg-accept;green:true;clicked=>{root.act("accept");}}
                             if root.peer.status==1:Button{locked:root.panel!="";title:Language.msg-decline;clicked=>{root.act("decline");}}
                             if root.peer.status==0:Button{locked:root.panel!="";title:Language.msg-cancel_request;clicked=>{root.act("cancel-request");}}
-                            if root.peer.status==0 || root.peer.status==6:Button{locked:root.panel!="";title:Language.msg-try_again;clicked=>{root.act("retry");}}
+                            if root.peer.status==0 || root.peer.status==6:Button{locked:root.panel!="";title:Language.msg-try_again;clicked=>{root.act("retry-contact");}}
                             if root.peer.status==4 || root.peer.status==7:Button{locked:root.panel!="";title:Language.msg-send_your_own_request;clicked=>{root.act("request-again");}}
                             Button{locked:root.panel!="";title:Language.msg-verify_id;clicked=>{root.act("key");}}
                             if !root.room:Button{locked:root.panel!="";title:root.peer.status==3?Language.msg-unblock:Language.msg-block;clicked=>{root.act("block");}}
@@ -488,13 +491,13 @@ export component Main inherits Window {
                     Button{title:Language.msg-network_settings;clicked=>{root.act("settings");}}
                 }
                 if root.panel=="add":VerticalLayout{spacing:10px;
-                    Label{text:Language.msg-id_or_invitation;font-weight:600;}
+                    Label{text:Language.msg-friend_input;font-weight:600;}
                     HorizontalLayout{spacing:6px;cross-axis-alignment:center;
-                        code-input:=Field{initial-focus:true;value<=>root.code;hint:"PT-…";enter=>{root.act("request");}}
+                        code-input:=Field{initial-focus:true;value<=>root.code;hint:"peertalk://… · PT-…";enter=>{root.act("request");}}
                         Button{title:Language.msg-paste;clicked=>{code-input.paste-all();root.validate-id();}}
                     }
                     Rectangle{height:max(68px,code-text.preferred-height + 18px);background:#f2f7e9;border-radius:4px;
-                        code-text:=Label{width:parent.width - 18px;wrap:word-wrap;font-family:"Consolas";text:root.preview-id==""?Language.msg-full_contact_id_will_appear_here:root.preview-id;color:#536b3e;}
+                        code-text:=Label{width:parent.width - 18px;wrap:word-wrap;font-family:"Consolas";text:root.preview-id==""?Language.msg-friend_help:root.preview-id;color:#536b3e;}
                     }
                     Label{text:Language.msg-they_will_see_your_name_and;wrap:word-wrap;color:#67745f;}
                     Button{title:Language.msg-send_request;berry:true;clicked=>{root.act("request");}}
@@ -634,16 +637,23 @@ export component Main inherits Window {
                 }
                 if root.panel=="id" || root.panel=="key":VerticalLayout{spacing:10px;
                     Label{text:root.panel=="id"?Language.msg-your_id:root.peer.who;font-weight:600;wrap:word-wrap;}
-                    Label{text:root.panel=="id"?root.my-id:root.peer.id;wrap:word-wrap;font-family:"Consolas";color:#57703c;}
+                    if root.panel=="id":Button{title:Language.msg-copy_link;icon:@image-url("copy.svg");green:true;clicked=>{root.act("copy-link");}}
+                    if root.panel=="id":HorizontalLayout{alignment:center;Image{source:root.link-qr;width:164px;height:164px;image-rendering:pixelated;}}
+                    if root.panel=="id":Label{text:Language.msg-link_info;wrap:word-wrap;font-size:13px;color:#526844;}
+                    if root.panel=="id" && root.nearby-code!="":Label{text:Language.msg-nearby_title;wrap:word-wrap;horizontal-alignment:center;}
+                    if root.panel=="id" && root.nearby-code!="":Label{text:root.nearby-code;font-size:18px;font-weight:600;horizontal-alignment:center;color:#a63f5d;}
+                    if root.panel=="id" && root.nearby-code!="":Button{title:Language.msg-nearby_copy;clicked=>{root.act("copy-nearby");}}
+                    if root.panel=="id":Button{title:Language.msg-full_id_options;clicked=>{root.advanced-id=!root.advanced-id;}}
+                    if root.panel=="key" || root.advanced-id:Label{text:root.panel=="id"?root.my-id:root.peer.id;wrap:word-wrap;font-family:"Consolas";color:#57703c;}
                     Button{title:root.panel=="id"?Language.msg-copy_my_id:Language.msg-copy_contact_id;icon:@image-url("copy.svg");green:true;clicked=>{root.act(root.panel=="id"?"copy":"copy-peer");}}
                     if root.panel=="id":Button{title:Language.msg-profiles;clicked=>{root.act("profiles");}}
-                    if root.panel=="id":Button{title:Language.msg-copy_invitation;clicked=>{root.act("invite");}}
-                    if root.panel=="id":Label{wrap:word-wrap;font-size:13px;color:#697a57;text:Language.msg-this_invitation_contains_ip_addresses_and;}
+                    if root.panel=="id" && root.advanced-id:Button{title:Language.msg-copy_invitation;clicked=>{root.act("invite");}}
+                    if root.panel=="id" && root.advanced-id:Label{wrap:word-wrap;font-size:13px;color:#697a57;text:Language.msg-this_invitation_contains_ip_addresses_and;}
                     if root.panel=="key":Label{wrap:word-wrap;text:Language.msg-profile_name+root.remote-name;}
                     if root.panel=="key":Field{hint:Language.msg-local_name;value<=>root.alias;enter=>{root.act("verify");}}
-                    Label{text:Language.msg-key_fingerprint;font-weight:600;}
-                    Label{text:root.fingerprint;font-family:"Consolas";wrap:word-wrap;}
-                    Label{text:Language.msg-compare_fingerprints_through_another_channel_before;wrap:word-wrap;color:#6c7c60;}
+                    if root.panel=="key" || root.advanced-id:Label{text:Language.msg-key_fingerprint;font-weight:600;}
+                    if root.panel=="key" || root.advanced-id:Label{text:root.fingerprint;font-family:"Consolas";wrap:word-wrap;}
+                    if root.panel=="key" || root.advanced-id:Label{text:Language.msg-compare_fingerprints_through_another_channel_before;wrap:word-wrap;color:#6c7c60;}
                     if root.panel=="key":Check{caption:Language.msg-i_verified_the_fingerprint;value<=>root.verified;}
                     if root.panel=="key":VerticalLayout {spacing:6px;
                         Button{title:Language.msg-save;clicked=>{root.act("verify");}}
@@ -655,7 +665,7 @@ export component Main inherits Window {
                 if root.panel=="about":VerticalLayout{spacing:11px;
                     Button{title:Language.msg-verify_update_file;clicked=>{root.act("verify-package");}}
                     Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:75px;height:75px;}
-                    Label{wrap:word-wrap;text:"PeerTalk 0.5.0-beta.1  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
+                    Label{wrap:word-wrap;text:"PeerTalk 0.5.0-beta.2  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
                     Label{text:Language.msg-messages_and_calls_use_an_encrypted;wrap:word-wrap;}
                     Label{text:Language.msg-direct_connections_reveal_your_ip_to;wrap:word-wrap;color:#68765c;}
                     Button{title:Language.msg-network_settings;clicked=>{root.act("settings");}}

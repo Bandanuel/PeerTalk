@@ -14,3 +14,5 @@ PeerTalk remains [GPL-3.0-only](LICENSE). Retain upstream author credits and app
 | Assets | The release uses the existing PeerTalk logo, SVG controls, installer icon and test screenshots. System fonts are requested by name. No new third-party marks or font files were added. The audio fixtures used for local testing are excluded. |
 
 The automated allowlist checks declared Cargo licenses. A final review of native and installer components, runtime correspondence, historical artwork provenance, embedded fonts and target-specific notices is still required. The inventory cannot establish all redistribution rights. Supply complete corresponding source and build instructions with any future public binary release.
+
+Invitation QR codes use [qrcodegen 1.8.0](https://docs.rs/qrcodegen/1.8.0/qrcodegen/) from Project Nayuki. The MIT notice is included in THIRD-PARTY.txt.

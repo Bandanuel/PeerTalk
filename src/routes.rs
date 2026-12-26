@@ -21,6 +21,8 @@ struct Attempt {
 pub struct Routing {
     attempts: Mutex<HashMap<String, Attempt>>,
     addresses: Mutex<Option<Routes>>,
+    local: Mutex<HashMap<iroh::EndpointId, EndpointAddr>>,
+    own_relay: std::sync::atomic::AtomicU8,
     dht: Mutex<Option<DhtAddressLookup>>,
     bootstrap: Mutex<&'static str>,
     bootstrap_dns: Mutex<Option<usize>>,
@@ -36,6 +38,7 @@ fn backoff(failures: u8, jitter: u8) -> Duration {
 }
 impl Routing {
     pub fn pause(&self) {
+        self.local.lock().unwrap().clear();
         self.dht.lock().unwrap().take();
         self.addresses.lock().unwrap().take();
         *self.ready.lock().unwrap() = false;
@@ -74,9 +77,7 @@ impl Routing {
         })
     }
     pub(super) fn sent(&self, id: &str) {
-        self.modify(id, |a| {
-            a.phase = crate::i18n::t("request_sent_waiting_for_receipt")
-        });
+        self.modify(id, |a| a.phase = crate::i18n::t("request_sent_wait"));
     }
     pub(super) fn pong(&self, id: &str) {
         self.modify(id, |a| {
@@ -169,7 +170,7 @@ impl Core {
             .rev()
             .filter(|(key, _)| peer.is_empty() || key.is_empty() || key == &peer)
             .take(30)
-            .map(|(k, line)| format!("{line} {k}"))
+            .map(|(_, line)| line.clone())
             .collect::<Vec<_>>();
         lines.reverse();
         lines.join("\n")
@@ -207,6 +208,105 @@ impl Core {
         }
         crate::i18n::t("waiting_for_connection")
     }
+    pub fn request_status(&self, id: &str, status: Status) -> &'static str {
+        match status {
+            Status::Delivered => crate::i18n::t("request_received"),
+            Status::Accepting => crate::i18n::t("request_confirm"),
+            Status::Incoming => crate::i18n::t("incoming_request"),
+            Status::Rejected => crate::i18n::t("request_declined"),
+            Status::Cancelled => crate::i18n::t("request_cancelled"),
+            Status::Declined => crate::i18n::t("you_declined_the_request"),
+            Status::Pending => {
+                if !*self.routing.ready.lock().unwrap() {
+                    return crate::i18n::t("request_inactive");
+                }
+                let map = self.routing.attempts.lock().unwrap();
+                match map.get(id) {
+                    Some(a) if !a.phase.is_empty() => a.phase,
+                    Some(a) if !a.error.is_empty() => a.error,
+                    _ => crate::i18n::t("request_search"),
+                }
+            }
+            _ => self.peer_status(id),
+        }
+    }
+    fn resolve_input(&self, s: &str) -> Result<String> {
+        let Some(code) = invite::as_code(s) else {
+            return Ok(s.to_owned());
+        };
+        let me = self.db().id();
+        if code == invite::nearby_code(me) {
+            return Ok(display(me));
+        }
+        ensure!(self.mode.lan, crate::i18n::t("nearby_off"));
+        let local = self.routing.local.lock().unwrap();
+        let key = unique_nearby(
+            local
+                .keys()
+                .copied()
+                .filter(|pk| invite::nearby_code(*pk) == code),
+        )?;
+        Ok(display(key))
+    }
+    pub fn preview_request(&self, s: &str) -> Result<String> {
+        let target = self.resolve_input(s)?;
+        let summary = self.db().preview_target(&target)?;
+        if invite::as_code(s).is_some() && summary != target {
+            Ok(format!("{summary} · {target}"))
+        } else {
+            Ok(summary)
+        }
+    }
+    pub fn request(&self, s: &str, preview: &str) -> Result<String> {
+        let target = self.resolve_input(s)?;
+        if invite::as_code(s).is_some() {
+            ensure!(
+                preview.ends_with(&target),
+                crate::i18n::t("request_nearby_new")
+            )
+        }
+        let id = self.db().add(&target)?;
+        self.trace(&id, "CONTACT_SAVED");
+        if self.waiting.lock().unwrap().contains_key(&id)
+            && self.db().status(&id) == Some(Status::Accepting)
+        {
+            self.wake(&id);
+        } else {
+            self.retry_contact(&id)
+        }
+        self.changed();
+        Ok(id)
+    }
+    pub fn retry_contact(&self, id: &str) {
+        let held = self.waiting.lock().unwrap().get(id).cloned();
+        if let Some(signal) = held {
+            if self.db().status(id) == Some(Status::Delivered) {
+                signal.notify_one()
+            }
+            return;
+        }
+        if let Some(stop) = self.connecting.lock().unwrap().get(id) {
+            stop.notify_one()
+        }
+        self.routing.expedite(id);
+        self.dial.notify_one();
+    }
+    pub fn route_link(&self) -> Result<String> {
+        let mut hints = self
+            .routing
+            .addresses
+            .lock()
+            .unwrap()
+            .clone()
+            .context(crate::i18n::t("network_still_starting"))?;
+        hints.until = chrono::Utc::now().timestamp() + 3600;
+        let via = self
+            .routing
+            .own_relay
+            .load(std::sync::atomic::Ordering::Relaxed);
+        invite::route_link(&self.db().keys.secret, &hints, via)
+    }
+    #[allow(dead_code)] // older CLI interop
     pub fn invite(&self) -> Result<String> {
         let mut hints = self
             .routing
@@ -292,7 +392,7 @@ impl Core {
                 .filter(|d| d.timestamp() > 0)
                 .map(|v| v.format("%FT%TZ").to_string())
                 .unwrap_or_else(|| crate::i18n::t("never").into());
-            let status = self.peer_status(id);
+            let status = self.request_status(id, x.status);
             let connected = self.connected(id);
             let m = self.routing.attempts.lock().unwrap();
             let next = m
@@ -332,14 +432,36 @@ impl Core {
     }
     pub(super) fn remember(&self, id: &str, conn: &Connection) {
         let mut ips = Vec::new();
+        let mut via = None;
         for path in conn.paths().iter() {
+            if path.is_selected()
+                && let TransportAddr::Relay(url) = path.remote_addr()
+                && !self.mode.lan_only
+                && !self.mode.direct_only
+                && self.mode.relay.is_empty()
+            {
+                let code = invite::relay_code(url);
+                if code != 0 {
+                    via = Some(code)
+                }
+            }
             if let TransportAddr::Ip(a) = path.remote_addr()
                 && Routes::allowed(a)
             {
                 ips.push(*a);
             }
         }
-        if ips.is_empty() {
+        self.trace(
+            id,
+            if is_direct(conn) {
+                "QUIC_DIRECT_SELECTED"
+            } else if via.is_some() {
+                "QUIC_RELAY_SELECTED"
+            } else {
+                "QUIC_PATH_PENDING"
+            },
+        );
+        if ips.is_empty() && via.is_none() {
             return;
         }
         let mut db = self.db();
@@ -349,6 +471,20 @@ impl Core {
             .cloned()
             .filter(|x| !matches!(x.status, Status::Blocked | Status::Removed))
         {
+            if let Some(code) = via {
+                let now = chrono::Utc::now().timestamp();
+                if !x
+                    .sync
+                    .relay_hint
+                    .is_some_and(|(v, t)| v == code && t > now + 1800)
+                {
+                    x.sync.relay_hint = Some((code, now + 3600));
+                    let _ = db.set(id, x.clone());
+                }
+            }
+            if ips.is_empty() {
+                return;
+            }
             let old = x.sync.route.take().filter(Routes::fresh);
             if old.as_ref().is_some_and(|r| {
                 ips.iter().all(|ip| r.udp.contains(ip))
@@ -379,10 +515,84 @@ impl Core {
         }
     }
 }
+fn unique_nearby(mut matches: impl Iterator<Item = iroh::EndpointId>) -> Result<iroh::EndpointId> {
+    let key = matches.next().context(crate::i18n::t("nearby_missing"))?;
+    ensure!(matches.next().is_none(), crate::i18n::t("nearby_ambiguous"));
+    Ok(key)
+}
+
+async fn watch_local(c: &Shared, e: &Endpoint) -> Result<()> {
+    use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
+    let service = MdnsAddressLookup::builder().build(e.id())?;
+    let mut events = service.subscribe().await;
+    e.address_lookup()?.add(service);
+    let c = c.clone();
+    let e = e.clone();
+    tokio::spawn(async move {
+        loop {
+            let event = tokio::select! {v=events.next()=>v,_=e.closed()=>break};
+            match event {
+                Some(DiscoveryEvent::Discovered { endpoint_info, .. }) => {
+                    let info = endpoint_info.into_endpoint_addr();
+                    let key = info.id;
+                    if key == e.id() {
+                        continue;
+                    }
+                    let mut addr = EndpointAddr::new(key);
+                    for ip in info
+                        .ip_addrs()
+                        .filter(|ip| private(ip) && Routes::allowed(ip))
+                        .take(8)
+                    {
+                        addr = addr.with_ip_addr(*ip);
+                    }
+                    if addr.addrs.is_empty() {
+                        continue;
+                    }
+                    {
+                        let mut local = c.routing.local.lock().unwrap();
+                        if local.get(&key) == Some(&addr)
+                            || (local.len() >= 256 && !local.contains_key(&key))
+                        {
+                            continue;
+                        }
+                        local.insert(key, addr);
+                    }
+                    let id = display(key);
+                    if c.db().status(&id).is_some_and(Status::consent)
+                        && !c.waiting.lock().unwrap().contains_key(&id)
+                        && !c.connected(&id)
+                    {
+                        c.trace(&id, "MDNS_MATCH");
+                        c.retry_contact(&id);
+                    }
+                    c.changed();
+                }
+                Some(DiscoveryEvent::Expired { endpoint_id }) => {
+                    if c.routing
+                        .local
+                        .lock()
+                        .unwrap()
+                        .remove(&endpoint_id)
+                        .is_some()
+                    {
+                        c.changed()
+                    }
+                }
+                None => break,
+                Some(_) => (),
+            }
+        }
+    });
+    Ok(())
+}
 pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
     *c.routing.ready.lock().unwrap() = true;
     *c.routing.bootstrap.lock().unwrap() = crate::i18n::t("no_data");
     *c.routing.probe.lock().unwrap() = crate::i18n::t("no_data");
+    if c.mode.lan && !forced && watch_local(c, e).await.is_err() {
+        c.trace("", "MDNS_UNAVAILABLE")
+    }
     let ports = if forced {
         vec![]
     } else {
@@ -411,6 +621,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                 }
                 if let Ok(list) = ep.address_lookup() {
                     list.add(service.clone());
+                    core.trace("", "DHT_PUBLISHER_ATTACHED");
                     *core.routing.dht.lock().unwrap() = Some(service);
                     core.routing.reset();
                     core.dial.notify_one();
@@ -464,6 +675,29 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                         .map(|(_, p)| SocketAddr::new(a.ip(), *p))
                 })
                 .collect();
+            let via = if c.mode.direct_only || c.mode.lan_only || !c.mode.relay.is_empty() {
+                0
+            } else {
+                now.relay_urls()
+                    .map(invite::relay_code)
+                    .find(|i| *i != 0)
+                    .unwrap_or_default()
+            };
+            c.routing
+                .own_relay
+                .store(via, std::sync::atomic::Ordering::Relaxed);
+            if prev != now || c.routing.addresses.lock().unwrap().is_none() {
+                c.trace(
+                    "",
+                    if now.relay_urls().next().is_some() {
+                        "PUBLISH_RELAY_CANDIDATE"
+                    } else if udp.is_empty() {
+                        "PUBLISH_NO_ADDRESS"
+                    } else {
+                        "PUBLISH_IP_CANDIDATE"
+                    },
+                );
+            }
             *c.routing.addresses.lock().unwrap() = Some(Routes { udp, tcp, until: 0 });
             let resumed = previous
                 .elapsed()
@@ -472,6 +706,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) {
                 e.network_change().await;
             }
             if resumed || prev.ip_addrs().ne(now.ip_addrs()) {
+                c.routing.local.lock().unwrap().clear();
                 c.refresh_routes();
             }
             prev = now;
@@ -602,12 +837,12 @@ fn candidates(
     (udp, tcp)
 }
 enum Selected<S> {
-    Quic(Connection),
+    Quic(Connection, Negotiated),
     Tcp(S),
-    PendingContact,
 }
 pub(super) async fn scheduler(c: Shared, e: Endpoint) {
-    let permits = Arc::new(Semaphore::new(8));
+    let permits = Arc::new(Semaphore::new(6));
+    let priority = Arc::new(Semaphore::new(2));
     loop {
         for (id, started) in c.routing.checks.lock().unwrap().iter_mut() {
             if !*started {
@@ -626,26 +861,44 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         c.routing.due(id),
                         id.clone(),
                         x.sync.route.clone().filter(Routes::fresh),
+                        x.status != Status::Friend
+                            && (x.sync.outstanding || x.status == Status::Pending),
+                        x.sync.relay_hint,
                     )
                 })
                 .collect()
         };
-        due.sort_by_key(|r| r.0);
-        let mut delay = Duration::from_secs(300);
-        for (when, id, hints) in due {
-            if c.online(&id).is_some() || c.connecting.lock().unwrap().contains_key(&id) {
+        let now = Instant::now();
+        due.sort_by_key(|r| (r.0 > now || !r.3, r.0));
+        let mut delay = due
+            .iter()
+            .filter(|r| r.3 && r.0 > now)
+            .map(|r| r.0.saturating_duration_since(now))
+            .min()
+            .unwrap_or(Duration::from_secs(300));
+        for (when, id, hints, urgent, via) in due {
+            if c.online(&id).is_some()
+                || c.waiting.lock().unwrap().contains_key(&id)
+                || c.connecting.lock().unwrap().contains_key(&id)
+            {
                 continue;
             }
             if when > Instant::now() {
                 delay = delay.min(when.saturating_duration_since(Instant::now()));
                 break;
             }
-            let Ok(slot) = permits.clone().try_acquire_owned() else {
-                delay = Duration::from_secs(1);
+            let Ok(slot) = permits.clone().try_acquire_owned().or_else(|err| {
+                if urgent {
+                    priority.clone().try_acquire_owned()
+                } else {
+                    Err(err)
+                }
+            }) else {
+                // The completing task signals dial. Avoid periodic wakeups under load.
                 break;
             };
             let Ok(pk) = parse(&id) else { continue };
-            let attempt_id = uid();
+            let attempt_id = Arc::new(Notify::new());
             let mut generation = c.generation.subscribe();
             c.connecting
                 .lock()
@@ -658,7 +911,15 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 a.phase = if upgrade {
                     ""
                 } else {
-                    crate::i18n::t("connecting")
+                    if urgent {
+                        if failures > 0 {
+                            crate::i18n::t("request_now")
+                        } else {
+                            crate::i18n::t("request_search")
+                        }
+                    } else {
+                        crate::i18n::t("connecting")
+                    }
                 };
                 a.due = None;
             });
@@ -670,6 +931,21 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 .get(&id)
                 .cloned()
                 .unwrap_or_else(|| EndpointAddr::new(pk));
+            if let Some(local) = c.routing.local.lock().unwrap().get(&pk) {
+                for ip in local.ip_addrs() {
+                    target = target.with_ip_addr(*ip)
+                }
+            }
+            if !skip_cache
+                && !c.mode.direct_only
+                && !c.mode.lan_only
+                && c.mode.relay.is_empty()
+                && let Some((code, until)) = via
+                && until > chrono::Utc::now().timestamp()
+                && let Some(relay) = invite::relay(code)
+            {
+                target = target.with_relay_url(relay)
+            }
             let mut alt = vec![];
             if let Some(h) = hints {
                 // Refresh stale UDP hints without losing independent TCP candidates.
@@ -706,6 +982,8 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         "TCP_CANDIDATE"
                     },
                 );
+                let prefer_udp = target.ip_addrs().next().is_some();
+                let no_address = std::sync::atomic::AtomicBool::new(false);
                 let quic = async {
                     c.trace(
                         &id,
@@ -715,9 +993,12 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                             "RESOLVE_WITH_HINTS"
                         },
                     );
-                    let options = ConnectOptions::new()
-                        .with_additional_alpns(vec![ALPN.to_vec(), LEGACY.to_vec()]);
-                    let pending = match e.connect_with_opts(target, MESH, options).await {
+                    let options = ConnectOptions::new().with_additional_alpns(vec![
+                        MESH.to_vec(),
+                        ALPN.to_vec(),
+                        LEGACY.to_vec(),
+                    ]);
+                    let pending = match e.connect_with_opts(target, LIVE, options).await {
                         Ok(pending) => pending,
                         Err(error) => {
                             c.trace(
@@ -726,6 +1007,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                                     &error,
                                     iroh::endpoint::ConnectWithOptsError::NoAddress { .. }
                                 ) {
+                                    no_address.store(true, std::sync::atomic::Ordering::Relaxed);
                                     "RESOLVE_NO_ADDRESS"
                                 } else {
                                     "QUIC_SETUP_FAILED"
@@ -735,6 +1017,11 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         }
                     };
                     c.trace(&id, "QUIC_START");
+                    if urgent {
+                        c.routing
+                            .modify(&id, |a| a.phase = crate::i18n::t("request_connect"));
+                        c.changed()
+                    }
                     let link = pending.await?;
                     ensure!(link.remote_id() == pk, crate::i18n::t("key_mismatch"));
                     Ok::<_, anyhow::Error>(link)
@@ -744,7 +1031,14 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     if alt.is_empty() {
                         return std::future::pending().await;
                     }
-                    sleep(Duration::from_millis(900)).await;
+                    if prefer_udp {
+                        sleep(Duration::from_millis(300)).await;
+                    }
+                    if urgent {
+                        c.routing
+                            .modify(&id, |a| a.phase = crate::i18n::t("request_connect"));
+                        c.changed()
+                    }
                     c.trace(&id, "TCP_TLS_START");
                     let mut jobs = futures_util::stream::FuturesUnordered::new();
                     for addr in alt {
@@ -777,8 +1071,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     };
                     let failure = match result {
                         Ok(link) => match negotiate(&c, &link, true).await {
-                            Ok(true) => return Ok(Selected::Quic(link)),
-                            Ok(false) => return Ok(Selected::PendingContact),
+                            Ok(stage) => return Ok(Selected::Quic(link, stage)),
                             Err(e) => e,
                         },
                         Err(err) => {
@@ -800,18 +1093,25 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 };
                 let result = tokio::select! {
                     r=timeout(Duration::from_secs(deadline),attempt)=>Some(r),
-                    _=generation.changed()=>None,
+                    _=generation.changed()=>{c.trace(&id,"DIAL_CANCELLED_NETWORK_CHANGE");None},
+                    _=attempt_id.notified()=>{c.trace(&id,"DIAL_ACTION_CHANGED");None},
                     _=e.closed()=>None,
                 };
-                drop(slot);
+                let mut slot = Some(slot);
+                if !matches!(result, Some(Ok(Ok(Selected::Tcp(_))))) {
+                    slot.take();
+                    c.dial.notify_one();
+                }
                 let cancelled = result.is_none();
                 let ok = match result {
-                    Some(Ok(Ok(Selected::Quic(link)))) => {
-                        session(c.clone(), link, true).await.is_ok()
+                    Some(Ok(Ok(Selected::Quic(link, stage)))) => {
+                        after_negotiation(c.clone(), link, true, stage)
+                            .await
+                            .is_ok()
                     }
-                    Some(Ok(Ok(Selected::PendingContact))) => true,
                     Some(Ok(Ok(Selected::Tcp(s)))) => {
-                        tcp::run(c.clone(), e.clone(), id.clone(), s, true, None)
+                        let live = s.get_ref().1.alpn_protocol() == Some(tcp::TCP_LIVE);
+                        tcp::run(c.clone(), e.clone(), id.clone(), s, true, slot.take(), live)
                             .await
                             .is_ok()
                     }
@@ -823,10 +1123,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         c.trace(&id, "DIAL_FAILED");
                         false
                     }
-                    None => {
-                        c.trace(&id, "DIAL_CANCELLED_NETWORK_CHANGE");
-                        false
-                    }
+                    None => false,
                 };
                 if !ok && !cancelled && c.tcp.lock().unwrap().contains_key(&id) {
                     c.routing.modify(&id, |a| {
@@ -837,7 +1134,18 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     c.log("DIAL_OR_ACK_FAILED");
                     c.routing.failed(
                         &id,
-                        if direct {
+                        if urgent
+                            && !has_tcp
+                            && no_address.load(std::sync::atomic::Ordering::Relaxed)
+                        {
+                            crate::i18n::t("request_no_route")
+                        } else if urgent {
+                            if has_tcp {
+                                crate::i18n::t("request_failure")
+                            } else {
+                                crate::i18n::t("request_retrying")
+                            }
+                        } else if direct {
                             crate::i18n::t("direct_path_not_found")
                         } else {
                             crate::i18n::t("peer_unavailable")
@@ -847,7 +1155,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 c.connecting
                     .lock()
                     .unwrap()
-                    .retain(|key, v| key != &id || *v != attempt_id);
+                    .retain(|key, v| key != &id || !Arc::ptr_eq(v, &attempt_id));
                 c.dial.notify_one();
                 c.changed();
             });
@@ -858,6 +1166,14 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ambiguous_matches_are_rejected() {
+        let a = iroh::SecretKey::from_bytes(&random::<32>()).public();
+        let b = iroh::SecretKey::from_bytes(&random::<32>()).public();
+        assert!(unique_nearby([a, b].into_iter()).is_err());
+        assert!(unique_nearby(std::iter::empty()).is_err());
+        assert_eq!(unique_nearby([a].into_iter()).unwrap(), a);
+    }
     #[test]
     fn fresh_lookup_keeps_tcp_candidates() -> Result<()> {
         let hints = Routes {

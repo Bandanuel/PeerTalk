@@ -48,6 +48,9 @@ for p in sorted(metadata["packages"], key=lambda x:(x["name"],x["version"])):
             notice(tag, f)
     if p["license_file"]:
         notice(tag, folder / p["license_file"])
+    if name == "qrcodegen":
+        header = (folder/"src/lib.rs").read_text(encoding="utf8").split("*/",1)[0]+"*/"
+        texts.setdefault("\n".join(line.rstrip() for line in header.splitlines()),set()).add(tag)
     if not p["source"] and name == "libp2p-tls":
         src = (folder/"src/lib.rs").read_text(encoding="utf8").splitlines()
         texts.setdefault("\n".join(src[:21]),set()).add(tag)

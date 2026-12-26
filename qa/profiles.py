@@ -25,6 +25,9 @@ def check():
         assert a("state")["panel"] == "id"
         a("key", "esc")
         a("act", "add")
+        a("type", b("test-link")["text"], delay=.15)
+        assert a("state")["preview"] == other
+        a("key", "a", "ctrl")
         a("type", own, delay=.15)
         assert a("state")["preview"] == "Это ваш ID"
         a("act", "request")

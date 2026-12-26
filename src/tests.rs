@@ -290,7 +290,7 @@ fn signed_packages() -> Result<()> {
         "PeerTalk-Setup.exe",
         "PeerTalk-Source.zip",
         "PeerTalk-x86_64.AppImage",
-        "peertalk_0.5.0~beta.1_amd64.deb",
+        "peertalk_0.5.0~beta.2_amd64.deb",
         "PeerTalk-ARM64-test.apk",
     ] {
         let binary = source.join(name);
@@ -484,6 +484,7 @@ fn language_version_and_reporting() -> Result<()> {
     assert!(safe_error("Network error") && safe_error("Ошибка сети"));
     assert!(accepted_version(env!("CARGO_PKG_VERSION"))?);
     assert!(!accepted_version("0.4.1")? && !accepted_version("0.5.0-alpha.7")?);
+    assert!(!accepted_version("0.5.0-beta.1")?);
     assert!(accepted_version("0.5.0")? && accepted_version("0.5.0-beta.2")?);
     assert!(accepted_version("0.5.0-01").is_err());
     Ok(())
@@ -592,5 +593,47 @@ fn generated_paste_and_filename_boundaries() -> Result<()> {
             ensure!(entry.file.chars().count() <= 180);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn friend_invites_preserve_identity() -> Result<()> {
+    let key = iroh::SecretKey::from_bytes(&random::<32>());
+    let pk = key.public();
+    let code = invite::nearby_code(pk);
+    assert_eq!(
+        invite::as_code(&code.to_lowercase().replace('-', " ")),
+        Some(code.clone())
+    );
+    assert!(invite::decode(&code).is_err());
+    let link = invite::link(pk);
+    assert_eq!(invite::decode(&link)?.0, pk);
+    assert_eq!(invite::decode(&display(pk))?.0, pk);
+    let (side, qr) = invite::qr(pk)?;
+    assert_eq!(qr.len(), side * side);
+    assert!(qr[..4 * side].iter().all(|b| *b == 255));
+    let mut hints = Routes {
+        until: chrono::Utc::now().timestamp() + 3500,
+        udp: vec!["192.168.1.4:1234".parse()?],
+        tcp: vec!["[fd00::1]:4321".parse()?],
+    };
+    let signed = invite::route_link(&key, &hints, 2)?;
+    assert!(signed.len() < invitation(&key, hints.clone())?.len());
+    assert_eq!(invite::decode(&invitation(&key, hints.clone())?)?.0, pk);
+    let (id, received, via) = invite::decode(&signed)?;
+    assert!(id == pk && received.as_ref() == Some(&hints) && via == 2);
+    for mut raw in [link, signed] {
+        for n in 0..raw.len() {
+            assert!(invite::decode(&raw[..n]).is_err())
+        }
+        raw.replace_range(28..29, if &raw[28..29] == "A" { "B" } else { "A" });
+        assert!(invite::decode(&raw).is_err());
+    }
+    hints.until = chrono::Utc::now().timestamp() - 1;
+    assert!(
+        invite::route_link(&key, &hints, 0)
+            .and_then(|s| invite::decode(&s))
+            .is_err()
+    );
     Ok(())
 }

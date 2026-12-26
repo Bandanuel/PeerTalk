@@ -5,6 +5,7 @@ use libp2p_identity::{Keypair, PeerId, PublicKey, ed25519};
 use std::net::SocketAddr;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector, rustls};
+pub(super) const TCP_LIVE: &[u8] = b"peertalk/tcp/3";
 const TCP_ALPN: &[u8] = b"peertalk/tcp/2";
 pub(super) struct Live {
     pub wake: Arc<Notify>,
@@ -20,7 +21,7 @@ fn keys(c: &Core) -> Result<Keypair> {
 }
 pub(super) async fn listen(c: &Shared, e: &Endpoint) -> Result<Vec<(bool, u16)>> {
     let mut cfg = libp2p_tls::make_server_config(&keys(c)?)?;
-    cfg.alpn_protocols = vec![TCP_ALPN.to_vec()];
+    cfg.alpn_protocols = vec![TCP_LIVE.to_vec(), TCP_ALPN.to_vec()];
     cfg.key_log = Arc::new(rustls::NoKeyLog);
     let accept = TlsAcceptor::from(Arc::new(cfg));
     let permits = Arc::new(Semaphore::new(12));
@@ -58,7 +59,7 @@ pub(super) async fn listen(c: &Shared, e: &Endpoint) -> Result<Vec<(bool, u16)>>
                     let init = async {
                         let mut s = accept.accept(stream).await?;
                         ensure!(
-                            s.get_ref().1.alpn_protocol() == Some(TCP_ALPN),
+                            matches!(s.get_ref().1.alpn_protocol(), Some(TCP_ALPN | TCP_LIVE)),
                             crate::i18n::t("tcp_version")
                         );
                         let cert = s
@@ -78,7 +79,8 @@ pub(super) async fn listen(c: &Shared, e: &Endpoint) -> Result<Vec<(bool, u16)>>
                         Ok::<_, anyhow::Error>((s, display(key)))
                     };
                     if let Ok(Ok((s, id))) = timeout(Duration::from_secs(8), init).await {
-                        let _ = run(c, e, id, s, false, Some(slot)).await;
+                        let live = s.get_ref().1.alpn_protocol() == Some(TCP_LIVE);
+                        let _ = run(c, e, id, s, false, Some(slot), live).await;
                     }
                 });
             }
@@ -94,12 +96,12 @@ pub(super) async fn connect(
     let raw = TcpStream::connect(addr).await?;
     let mut cfg = libp2p_tls::make_client_config(&keys(c)?, Some(peer(pk)?))?;
     cfg.key_log = Arc::new(rustls::NoKeyLog);
-    cfg.alpn_protocols = vec![TCP_ALPN.to_vec()];
+    cfg.alpn_protocols = vec![TCP_LIVE.to_vec(), TCP_ALPN.to_vec()];
     let mut s = TlsConnector::from(Arc::new(cfg))
         .connect(addr.ip().into(), raw)
         .await?;
     ensure!(
-        s.get_ref().1.alpn_protocol() == Some(TCP_ALPN),
+        matches!(s.get_ref().1.alpn_protocol(), Some(TCP_ALPN | TCP_LIVE)),
         crate::i18n::t("tcp_version")
     );
     let me = c.db().id();
@@ -113,21 +115,37 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     stream: S,
     outbound: bool,
     slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    live: bool,
 ) -> Result<()> {
     let (mut r, mut w) = tokio::io::split(stream);
     c.db().remote(&id)?;
-    c.trace(&id, "TCP_TLS_PROTOCOL_2");
+    c.trace(
+        &id,
+        if live {
+            "TCP_TLS_PROTOCOL_3"
+        } else {
+            "TCP_TLS_PROTOCOL_2"
+        },
+    );
     let result = timeout(
         Duration::from_secs(14),
-        sync::handshake(&c, &id, outbound, &mut w, &mut r),
+        sync::first(&c, &id, outbound, &mut w, &mut r),
     )
     .await;
     if !matches!(result, Ok(Ok(_))) {
         c.trace(&id, "TCP_CONTACT_HANDSHAKE_FAILED");
     }
-    let ok = result??;
+    let stage = result??;
     drop(slot);
+    c.dial.notify_one();
     c.routing.success(&id);
+    let ok = match stage {
+        sync::Stage::Ready => true,
+        sync::Stage::Hold if live => {
+            tokio::select! {v=sync::follow(&c,&id,outbound,&mut w,&mut r)=>v?,_=e.closed()=>false}
+        }
+        _ => false,
+    };
     if !ok {
         c.trace(&id, "CONTACT_WAIT_OR_DECLINED");
     }

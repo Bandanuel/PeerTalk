@@ -392,6 +392,12 @@ impl Ui {
     fn refresh(&self) -> Result<()> {
         let u = self.window();
         let core = &self.core;
+        if u.get_panel() == "add"
+            && invite::as_code(u.get_code().as_str()).is_some()
+            && u.get_preview_id() == crate::i18n::t("nearby_missing")
+        {
+            u.invoke_validate_id();
+        }
         let focus = u.get_pinned()
             && win::active()
             && u.window().is_visible()
@@ -475,11 +481,11 @@ impl Ui {
             let unread = db.count(id, false, 0)?;
             let sub = match c.status {
                 Status::Incoming => crate::i18n::t("contact_request"),
-                Status::Delivered => crate::i18n::t("awaiting_reply"),
-                Status::Accepting => crate::i18n::t("awaiting_approval_2"),
+                Status::Delivered | Status::Pending | Status::Accepting => {
+                    core.request_status(id, c.status)
+                }
                 Status::Cancelled => crate::i18n::t("request_cancelled"),
                 Status::Removed => continue,
-                Status::Pending => crate::i18n::t("request_queued"),
                 Status::Declined => crate::i18n::t("you_declined_the_request"),
                 Status::Rejected => crate::i18n::t("request_declined"),
                 Status::Blocked => crate::i18n::t("blocked"),
@@ -515,7 +521,9 @@ impl Ui {
                 pic: avatar(&c.avatar),
                 online,
                 sub: sub.into(),
-                badge: if unread > 0 {
+                badge: if status == 1 {
+                    "!".into()
+                } else if unread > 0 {
                     unread.to_string().into()
                 } else {
                     Default::default()
@@ -645,10 +653,10 @@ impl Ui {
         }
         peers.sort_by_key(|b| {
             (
+                b.status != 1,
                 !p.prefs.get(b.id.as_str()).is_some_and(|v| v.pinned),
                 b.status == 3,
                 b.badge.is_empty(),
-                b.status != 1,
                 !b.online,
                 b.who.to_lowercase(),
             )
@@ -1193,7 +1201,7 @@ impl Ui {
                 }
             }
             "invite" => {
-                copy(&c.invite()?)?;
+                copy(&c.route_link()?)?;
                 note(&u, crate::i18n::t("invitation_copied_valid_for_one_hour"));
             }
             "check" => {
@@ -1229,6 +1237,20 @@ impl Ui {
             "diagnostic" => {
                 u.set_diagnostic(c.diagnostics(&id).into());
                 self.panel("diagnostic", crate::i18n::t("network_status"));
+            }
+            "copy-link" | "copy-nearby" => {
+                let me = c.db().id();
+                let value = if key == "copy-link" {
+                    invite::link(me)
+                } else {
+                    invite::nearby_code(me)
+                };
+                copy(&value)?;
+                note(&u, crate::i18n::t("text_copied"));
+            }
+            "retry-contact" => {
+                c.retry_contact(&id);
+                note(&u, crate::i18n::t("checking_connection"));
             }
             "copy-diag" => {
                 copy(&u.get_diagnostic())?;
@@ -1302,8 +1324,7 @@ impl Ui {
                     !c.sound.recording(),
                     crate::i18n::t("finish_recording_before_adding_a_contact")
                 );
-                let who = c.db().add(u.get_code().as_str())?;
-                c.wake(&who);
+                let who = c.request(u.get_code().as_str(), u.get_preview_id().as_str())?;
                 close();
                 u.set_lookup("".into());
                 let pending = c.db().status(&who) == Some(Status::Pending);
@@ -1755,6 +1776,13 @@ fn run() -> Result<()> {
         .build()?;
     let _guard = rt.enter();
     let u = Main::new()?;
+    if db.profile.lan {
+        u.set_nearby_code(invite::nearby_code(db.id()).into());
+    }
+    if let Ok((side, qr)) = invite::qr(db.id()) {
+        let rgb: Vec<_> = qr.iter().flat_map(|p| [*p; 3]).collect();
+        u.set_link_qr(pixels(&rgb, side as u32, side as u32));
+    }
     u.global::<Language>().set_ru(i18n::ru());
     let weak = u.as_weak();
     let core = Core::new(db, move |event| {
@@ -1835,8 +1863,7 @@ fn run() -> Result<()> {
             String::new()
         } else {
             a.core
-                .db()
-                .preview_target(&raw)
+                .preview_request(&raw)
                 .unwrap_or_else(|e| friendly(&e.to_string()))
         };
         if raw.contains(['\n', '\r', '\t'])

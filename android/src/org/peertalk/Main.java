@@ -194,14 +194,14 @@ public final class Main extends Activity {
                 JSONObject item=rows.optJSONObject(i);String key=item.optString("id");
                 String status=item.optString("status");
                 String sub=status.equals("Incoming")?Strings.t("contact_request_2"):status.equals("Join")?Strings.t("group_invitation"):
-                  status.equals("Friend")||status.equals("Group")?item.optString("route"):status.equals("Blocked")?Strings.t("blocked"):Strings.t("awaiting_approval");
+                  status.equals("Blocked")?Strings.t("blocked"):App.value(item,"route");
                 LinearLayout r=row(content);r.setMinimumHeight(dp(72));
                 String name=item.optString("name","?");
                 TextView mark=text(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(Locale.ROOT),18,green);
                 mark.setGravity(Gravity.CENTER);fill(mark,i%2==0?mint:pink,23);r.addView(mark,dp(46),dp(46));
                 LinearLayout labels=box(false);flex(r,labels);
                 labels.addView(text(name,17,ink));labels.addView(text(sub,12,green));
-                if(item.optInt("unread")>0)r.addView(text(""+item.optInt("unread"),15,berry));
+                if(status.equals("Incoming"))r.addView(text("!",20,berry));else if(item.optInt("unread")>0)r.addView(text(""+item.optInt("unread"),15,berry));
                 r.setOnClickListener(v->select(key));
             }
             return;
@@ -225,6 +225,12 @@ public final class Main extends Activity {
             LinearLayout a=row(content);flex(a,solid(Strings.t("accept"),green,()->send("accept","id",peer)));
             flex(a,button(Strings.t("decline"),()->send("decline","id",peer)));
         }else if(st.equals("Join"))content.addView(solid(Strings.t("join"),green,()->send("join","id",peer)));
+        if(st.equals("Pending")||st.equals("Delivered")||st.equals("Accepting")){
+            content.addView(text(st.equals("Delivered")?Strings.t("request_receipt"):st.equals("Accepting")?Strings.t("request_confirm"):Strings.t("request_saved"),14,ink));
+            content.addView(button(Strings.t("try_again"),()->send("retry-contact","id",target)));
+            if(!st.equals("Accepting"))content.addView(button(Strings.t("cancel_request"),()->send("cancel-request","id",target)));
+        }
+        if(st.equals("Cancelled")||st.equals("Declined"))content.addView(button(Strings.t("send_your_own_request"),()->send("request-again","id",target)));
         if(!open&&!peer.startsWith("g-")){TextView id=text(peer,13,ink);id.setTextIsSelectable(true);content.addView(id);}
         if(messages!=null)for(int i=0;i<messages.length();i++){
             JSONObject m=messages.optJSONObject(i);boolean own=m.optBoolean("me");
@@ -234,7 +240,7 @@ public final class Main extends Activity {
             fill(bubble,own?mint:0xffffffff,16);bubble.setTextIsSelectable(true);r.addView(bubble,-2,-2);
         }
         if(item.optInt("unread")>0)send("read","id",peer);
-        scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+        if(open)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
     }
     void call(JSONObject s){
         int n=s.optInt("stage");
@@ -263,16 +269,59 @@ public final class Main extends Activity {
         }));
         if(n==3){metrics=text(s.optString("stats"),11,green);callBar.addView(metrics);}
     }
-    void copy(String s){getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("PeerTalk",s));say(Strings.t("id_copied"));}
+    void copy(String s){
+        if(s==null||s.isEmpty()){say(Strings.t("id_unavailable"));return;}
+        getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("PeerTalk",s));say(Strings.t("text_copied"));
+    }
+    // Android may filter multicast on Wi-Fi. Keep the lock only for these two dialogs.
+    void nearbyWindow(AlertDialog dialog){
+        try{
+            android.net.wifi.WifiManager wifi=getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+            if(wifi==null)return;
+            android.net.wifi.WifiManager.MulticastLock lock=wifi.createMulticastLock("PeerTalk nearby");
+            lock.setReferenceCounted(false);lock.acquire();
+            dialog.setOnDismissListener(d->{if(lock.isHeld())lock.release();});
+        }catch(RuntimeException ignored){}
+    }
     void identity(String id,boolean own){
         JSONObject contact=own?null:App.run("contact-id","id",id);
         if(!App.failure(contact).isEmpty()){say(App.failure(contact));return;}
         String full=own?id:App.value(contact,"text");
         if(full.isEmpty()){say(Strings.t("id_unavailable"));return;}
         TextView value=text(full,16,ink);value.setTextIsSelectable(true);
-        new AlertDialog.Builder(this).setTitle(own?Strings.t("my_id"):Strings.t("contact_id")).setView(value)
+        LinearLayout panel=box(false);ScrollView sv=new ScrollView(this);sv.addView(panel);
+        if(own){
+            JSONObject data=App.run("id-info");
+            if(!App.failure(data).isEmpty()){say(App.failure(data));return;}
+            panel.addView(solid(Strings.t("copy_link"),green,()->copy(App.value(data,"link"))));
+            int side=data.optInt("side");
+            byte[] pixels=Base64.decode(App.value(data,"pixels"),Base64.DEFAULT);
+            if(side>0&&side<=192&&pixels.length==side*side){
+                int[] rgb=new int[pixels.length];
+                for(int i=0;i<rgb.length;i++)rgb[i]=pixels[i]==0?Color.BLACK:Color.WHITE;
+                Bitmap b=Bitmap.createBitmap(rgb,side,side,Bitmap.Config.ARGB_8888);
+                int size=side*Math.max(1,dp(180)/side);
+                ImageView qr=new ImageView(this);qr.setImageBitmap(Bitmap.createScaledBitmap(b,size,size,false));
+                qr.setScaleType(ImageView.ScaleType.CENTER);panel.addView(qr,-1,size);
+            }
+            panel.addView(text(Strings.t("link_info"),14,ink));
+            String code=App.value(data,"nearby");
+            if(!code.isEmpty()){
+                panel.addView(text(Strings.t("nearby_title"),14,ink));panel.addView(text(code,19,berry));
+                panel.addView(button(Strings.t("nearby_copy"),()->copy(code)));
+            }
+            LinearLayout more=box(false);more.setVisibility(View.GONE);
+            panel.addView(button(Strings.t("full_id_options"),()->more.setVisibility(more.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE)));
+            more.addView(value);more.addView(text(Strings.t("this_invitation_contains_ip_addresses_and"),14,ink));
+            more.addView(button(Strings.t("copy_invitation"),()->{
+                JSONObject inv=App.run("invite");
+                if(!App.failure(inv).isEmpty())say(App.failure(inv));else copy(App.value(inv,"text"));
+            }));panel.addView(more);
+        }else panel.addView(value);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(own?Strings.t("my_id"):Strings.t("contact_id")).setView(sv)
             .setPositiveButton(own?Strings.t("copy_my_id"):Strings.t("copy_contact_id"),(d,w)->copy(full))
             .setNegativeButton(Strings.t("close"),null).show();
+        if(own)nearbyWindow(dialog);
     }
     void diagnostics(String id){
         App.worker.execute(()->{
@@ -281,7 +330,8 @@ public final class Main extends Activity {
                 if(!visible||!peer.equals(id))return;
                 if(!App.failure(r).isEmpty()){say(App.failure(r));return;}
                 TextView detail=text(App.value(r,"text"),13,ink);detail.setTextIsSelectable(true);
-                ScrollView sv=new ScrollView(this);sv.addView(detail);
+                ScrollView sv=new ScrollView(this);LinearLayout box=box(false);sv.addView(box);
+                box.addView(button(Strings.t("copy_report"),()->copy(App.value(r,"text"))));box.addView(detail);
                 new AlertDialog.Builder(this).setTitle(Strings.t("connection_diagnostics")).setView(sv)
                   .setPositiveButton(Strings.t("check_connection"),(d,w)->send("check-link","id",id))
                   .setNeutralButton(Strings.t("refresh"),(d,w)->diagnostics(id))
@@ -327,12 +377,19 @@ public final class Main extends Activity {
         else {finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());}
     }
     void add(){
-        EditText id=input(Strings.t("full_id_or_pti2_invitation"));
-        LinearLayout panel=box(false);panel.addView(id);
-        TextView preview=text(Strings.t("paste_your_friend_s_id"),14,green);panel.addView(preview);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(Strings.t("add_a_friend")).setView(panel)
-          .setPositiveButton(Strings.t("add"),(d,w)->send("add","text",id.getText().toString()))
+        EditText id=input(Strings.t("friend_input"));
+        id.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        id.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4096)});
+        LinearLayout panel=box(false);ScrollView sv=new ScrollView(this);sv.addView(panel);panel.addView(id);
+        panel.addView(button(Strings.t("paste"),()->{
+            ClipData clip=getSystemService(ClipboardManager.class).getPrimaryClip();
+            if(clip!=null&&clip.getItemCount()>0)id.setText(clip.getItemAt(0).getText());
+        }));
+        TextView preview=text(Strings.t("friend_help"),14,green);panel.addView(preview);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(Strings.t("add_a_friend")).setView(sv)
+          .setPositiveButton(Strings.t("send_request"),(d,w)->send("add","text",id.getText().toString(),"preview",preview.getText().toString()))
           .setNegativeButton(Strings.t("cancel_2"),null).show();
+        nearbyWindow(dialog);
         Button ok=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         ok.setEnabled(false);
         id.addTextChangedListener(new android.text.TextWatcher(){
@@ -341,7 +398,7 @@ public final class Main extends Activity {
             public void afterTextChanged(android.text.Editable s){
                 String code=s.toString();
                 ok.setEnabled(false);
-                if(code.trim().isEmpty()){preview.setText(Strings.t("paste_your_friend_s_id"));return;}
+                if(code.trim().isEmpty()){preview.setText(Strings.t("friend_help"));return;}
                 JSONObject r=App.run("preview","text",code);
                 String error=App.failure(r);
                 preview.setTextColor(error.isEmpty()?green:berry);

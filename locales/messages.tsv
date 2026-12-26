@@ -757,3 +757,29 @@ cannot_change_startup_setting	Cannot change startup setting	Не удалось 
 save_language	Language saved. Reopen PeerTalk to apply.	Язык сохранён. Откройте PeerTalk заново.
 save_language_failed	Cannot save language.	Не удалось сохранить язык.
 request_limit_reached	Too many contact requests. Try again later.	Слишком много заявок. Повторите позже.
+invalid_invitation	Invalid link. Ask your friend to copy it again.	Некорректная ссылка. Попросите друга скопировать её заново.
+nearby_off	Local discovery is off. Use a link or full ID.	Локальный поиск отключён. Используйте ссылку или полный ID.
+nearby_missing	No match yet. Check that both devices use the same Wi-Fi or paste a link.	Устройства рядом пока нет. Проверьте общую сеть Wi-Fi или используйте ссылку.
+nearby_ambiguous	Several matches. Ask for the full ID instead.	Несколько совпадений. Попросите полный ID.
+nearby_title	Nearby code · same network only	Код для устройств в одной сети
+nearby_copy	Copy nearby code	Скопировать код для общей сети
+copy_link	Copy friend link	Скопировать ссылку для друга
+link_info	Share this link or QR privately. Paste it in Add a friend. It contains your public ID without IP addresses.	Передайте ссылку или QR лично. Вставьте ссылку в «Добавить друга». Она содержит публичный ID без IP-адресов.
+full_id_options	Full ID and network invitation	Полный ID и сетевое приглашение
+friend_input	Friend link, nearby code or full ID	Ссылка, код в общей сети или полный ID
+friend_help	Paste a friend link from My ID. A 16-character code works only on the same network.	Вставьте ссылку из «Мой ID». Код из 16 символов работает только в общей сети.
+copy_report	Copy report	Скопировать отчёт
+request_search	Looking for peer…	Поиск собеседника…
+request_connect	Connecting to peer…	Подключение к собеседнику…
+request_sent_wait	Sending request · awaiting receipt	Отправляем заявку · ждём подтверждения
+request_received	Delivered · awaiting approval	Доставлено · ждём принятия
+request_confirm	Accepted · syncing contact…	Принято · сверяем контакт…
+request_receipt	Delivered · waiting for a decision. You can cancel the request.	Заявка доставлена. Собеседник ещё не ответил. Можно отменить заявку.
+request_saved	Request saved on this device. Delivery needs both clients online.	Заявка сохранена на устройстве. Для доставки оба клиента должны быть в сети.
+request_retrying	Peer unavailable · will retry	Нет связи · повторим автоматически
+request_now	Retrying request…	Повторная попытка…
+request_accepted	Contact confirmed	Контакт подтверждён
+request_failure	Connection failed · will retry	Ошибка связи · повторим автоматически
+request_inactive	Offline · request saved	Нет сети · заявка сохранена
+request_no_route	No address · retrying. Ask for a network invitation.	Адрес не найден · повторим. Попросите сетевое приглашение.
+request_nearby_new	Nearby list changed. Check the full ID and try again.	Список устройств изменился. Сверьте полный ID и повторите попытку.

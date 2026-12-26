@@ -373,7 +373,10 @@ pub(super) struct Chunk {
 // A v3 reader discards the unknown nonce. Datagrams preserve compatibility.
 pub const CONTROL: &[u8; 8] = b"PTCALL04";
 fn confirm(c: &crate::net::Core, id: &str, kind: u8, nonce: [u8; 8], data: &[u8]) {
-    let Some(link) = c.online(id).filter(|l| l.conn.alpn() == crate::net::MESH) else {
+    let Some(link) = c
+        .online(id)
+        .filter(|l| crate::net::supports_mesh(l.conn.alpn()))
+    else {
         return;
     };
     let Ok(rt) = tokio::runtime::Handle::try_current() else {
@@ -394,7 +397,10 @@ fn confirm(c: &crate::net::Core, id: &str, kind: u8, nonce: [u8; 8], data: &[u8]
     });
 }
 fn signal(c: &crate::net::Core, id: &str, kind: u8, nonce: [u8; 8], packet: &[u8]) {
-    if let Some(l) = c.online(id).filter(|l| l.conn.alpn() == crate::net::MESH) {
+    if let Some(l) = c
+        .online(id)
+        .filter(|l| crate::net::supports_mesh(l.conn.alpn()))
+    {
         let _ = l.conn.send_datagram(frame(kind, nonce, packet).into());
     }
 }
@@ -799,7 +805,7 @@ impl Audio {
         }
     }
     pub fn packet(&self, c: &Shared, id: &str, conn: &Connection, b: &[u8]) {
-        if !(9..=1000).contains(&b.len()) || conn.alpn() != crate::net::MESH {
+        if !(9..=1000).contains(&b.len()) || !crate::net::supports_mesh(conn.alpn()) {
             return;
         }
         let n: [u8; 8] = b[1..9].try_into().unwrap();

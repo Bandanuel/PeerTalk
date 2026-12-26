@@ -24,6 +24,10 @@ mod sync;
 #[path = "tcp.rs"]
 mod tcp;
 use routes::*;
+const LIVE: &[u8] = b"peertalk/4";
+pub fn supports_mesh(p: &[u8]) -> bool {
+    p == LIVE || p == MESH
+}
 pub const MESH: &[u8] = b"peertalk/3";
 const ALPN: &[u8] = b"peertalk/2";
 const LEGACY: &[u8] = b"peertalk/1";
@@ -72,7 +76,8 @@ pub struct Core {
     transfers: Mutex<HashMap<String, Transfer>>,
     diag: PathBuf,
     logs: Mutex<()>,
-    connecting: Mutex<HashMap<String, String>>,
+    connecting: Mutex<HashMap<String, Arc<Notify>>>,
+    waiting: Mutex<HashMap<String, Arc<Notify>>>,
     generation: tokio::sync::watch::Sender<()>,
     pub presence: Notify,
     pub sound: Audio,
@@ -99,6 +104,7 @@ impl Core {
             links: Default::default(),
             dial: Notify::new(),
             connecting: Default::default(),
+            waiting: Default::default(),
             generation: tokio::sync::watch::channel(()).0,
             sound: Audio::default(),
             routes: Default::default(),
@@ -171,17 +177,22 @@ impl Core {
     }
     pub fn voice_path(&self, id: &str) -> bool {
         self.online(id).is_some_and(|v| {
-            v.conn.alpn() == MESH && v.conn.max_datagram_size().is_some_and(|n| n >= 525)
+            supports_mesh(v.conn.alpn()) && v.conn.max_datagram_size().is_some_and(|n| n >= 525)
         })
     }
     pub fn mesh(&self, id: &str) -> bool {
-        self.online(id).is_some_and(|v| v.conn.alpn() == MESH)
+        self.online(id)
+            .is_some_and(|v| supports_mesh(v.conn.alpn()))
     }
     pub fn wake(&self, id: &str) {
         if id.starts_with("g-") {
             for l in self.links.lock().unwrap().values() {
                 l.notify.notify_one()
             }
+            return;
+        }
+        if let Some(signal) = self.waiting.lock().unwrap().get(id) {
+            signal.notify_one();
             return;
         }
         let tcp = self.tcp.lock().unwrap().get(id).is_some_and(|t| {
@@ -239,6 +250,9 @@ impl Core {
             self.sound.revoke(self, id);
         }
         self.drop_peer(id);
+        if let Some(signal) = self.connecting.lock().unwrap().get(id) {
+            signal.notify_one()
+        }
         self.wake(id);
         self.changed();
         Ok(())
@@ -285,10 +299,8 @@ pub fn builder(db: &Db) -> Result<iroh::endpoint::Builder> {
     if p.direct_only || p.lan_only {
         b = b.relay_mode(RelayMode::Disabled).clear_relay_transports();
     }
-    if p.lan {
-        b = b.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
-    }
     Ok(b.secret_key(db.keys.secret.clone()).alpns(vec![
+        LIVE.to_vec(),
         MESH.to_vec(),
         ALPN.to_vec(),
         LEGACY.to_vec(),
@@ -446,10 +458,10 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
             tokio::spawn(async move {
                 let _slot = slot;
                 if let Ok(Ok(conn)) = timeout(Duration::from_secs(12), incoming).await
-                    && matches!(negotiate(&c, &conn, false).await, Ok(true))
+                    && let Ok(stage) = negotiate(&c, &conn, false).await
                 {
                     drop(_slot);
-                    let _ = session(c, conn, false).await;
+                    let _ = after_negotiation(c, conn, false, stage).await;
                 }
             });
         }
@@ -484,11 +496,16 @@ fn check_profile(name: &str, avatar: &str) -> Result<()> {
     );
     Ok(())
 }
-async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<bool> {
+enum Negotiated {
+    Ready,
+    Done,
+    Hold(iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
+}
+async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<Negotiated> {
     let id = display(conn.remote_id());
     c.db().remote(&id)?;
     c.trace(&id, "QUIC_AUTH_OK");
-    if conn.alpn() != ALPN && conn.alpn() != MESH {
+    if conn.alpn() != ALPN && !supports_mesh(conn.alpn()) {
         c.routing.incompatible(&id);
         if c.db().contacts.contains_key(&id) {
             c.changed();
@@ -499,15 +516,17 @@ async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<bool
     }
     if c.db().profile.presence == 2 {
         conn.close(0u32.into(), b"offline");
-        return Ok(false);
+        return Ok(Negotiated::Done);
     }
     if c.db().status(&id) == Some(Status::Blocked) {
         conn.close(0u32.into(), b"closed");
-        return Ok(false);
+        return Ok(Negotiated::Done);
     }
     c.trace(
         &id,
-        if conn.alpn() == MESH {
+        if conn.alpn() == LIVE {
+            "QUIC_PROTOCOL_4"
+        } else if supports_mesh(conn.alpn()) {
             "QUIC_PROTOCOL_3"
         } else {
             "QUIC_PROTOCOL_2"
@@ -519,12 +538,20 @@ async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<bool
         } else {
             conn.accept_bi().await?
         };
-        let ok = sync::handshake(c, &id, outbound, &mut s, &mut r).await?;
+        let stage = sync::first(c, &id, outbound, &mut s, &mut r).await?;
+        if stage == sync::Stage::Hold && conn.alpn() == LIVE {
+            return Ok(Negotiated::Hold(s, r));
+        }
+        let ok = stage == sync::Stage::Ready;
         s.finish()?;
         if !outbound && !ok {
             let _ = s.stopped().await;
         }
-        Ok::<_, anyhow::Error>(ok)
+        Ok::<_, anyhow::Error>(if ok {
+            Negotiated::Ready
+        } else {
+            Negotiated::Done
+        })
     };
     let ok = match timeout(Duration::from_secs(15), exchange).await {
         Ok(Ok(ok)) => ok,
@@ -536,13 +563,33 @@ async fn negotiate(c: &Shared, conn: &Connection, outbound: bool) -> Result<bool
     };
     c.remember(&id, conn);
     c.routing.success(&id);
-    if !ok {
+    if matches!(ok, Negotiated::Done) {
         conn.close(0u32.into(), b"bye");
         c.trace(&id, "CONTACT_WAIT_OR_DECLINED");
         c.changed();
-        return Ok(false);
     }
-    Ok(true)
+    Ok(ok)
+}
+async fn after_negotiation(
+    c: Shared,
+    conn: Connection,
+    outbound: bool,
+    stage: Negotiated,
+) -> Result<()> {
+    match stage {
+        Negotiated::Ready => {}
+        Negotiated::Done => return Ok(()),
+        Negotiated::Hold(mut s, mut r) => {
+            let id = display(conn.remote_id());
+            let ready = sync::follow(&c, &id, outbound, &mut s, &mut r).await?;
+            let _ = s.finish();
+            if !ready {
+                let _ = timeout(Duration::from_secs(2), s.stopped()).await;
+                return Ok(());
+            }
+        }
+    }
+    session(c, conn, outbound).await
 }
 async fn session(c: Shared, conn: Connection, outbound: bool) -> Result<()> {
     let id = display(conn.remote_id());
@@ -728,7 +775,7 @@ async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) ->
             refresh = Instant::now();
         }
         let mut e = c.db().next(id)?;
-        if conn.alpn() == MESH {
+        if supports_mesh(conn.alpn()) {
             let mode = c.db().profile.presence;
             if presence != Some(mode) {
                 let env = Envelope {
@@ -1009,7 +1056,7 @@ async fn process(
         Packet::Roster(ad) => {
             let link = c.online(id).context(crate::i18n::t("disconnected"))?;
             ensure!(
-                link.conn.alpn() == MESH,
+                supports_mesh(link.conn.alpn()),
                 crate::i18n::t("protocol_3_required")
             );
             let (changed, new, grant) = {

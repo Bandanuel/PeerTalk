@@ -177,18 +177,40 @@ fn command(j: &Value) -> Result<Value> {
             return crate::mobile::call(c, cmd, id, j["ticket"].as_str().unwrap_or(""));
         }
         "retry" => c.retry(),
-        "preview" => return Ok(json!({"text":c.db().preview_target(text)?})),
+        "preview" => return Ok(json!({"text":c.preview_request(text)?})),
         "contact-id" => return Ok(json!({"text":c.db().copy_id(Some(id))?})),
         "add" => {
-            let k = c.db().add(text)?;
+            let k = c.request(text, j["preview"].as_str().unwrap_or_default())?;
             let pending = c.db().status(&k) == Some(Status::Pending);
-            c.wake(&k);
             REV.fetch_add(1, Relaxed);
             return Ok(
                 json!({"notice":if pending{crate::i18n::t("request_queued")}else{crate::i18n::t("contact_already_added_checking_connection")}}),
             );
         }
-        "invite" => return Ok(json!({"text":c.invite()?})),
+        "invite" => return Ok(json!({"text":c.route_link()?})),
+        "id-info" => {
+            let me = c.db().id();
+            let (side, qr) = invite::qr(me)?;
+            return Ok(
+                json!({"link":invite::link(me),"nearby":if c.mode.lan{invite::nearby_code(me)}else{String::new()},"side":side,"pixels":BASE64.encode(&qr)}),
+            );
+        }
+        "retry-contact" => {
+            c.db().remote(id)?;
+            c.retry_contact(id)
+        }
+        "cancel-request" => c.update(id, Status::Cancelled)?,
+        "remove" => c.update(id, Status::Removed)?,
+        "request-again" => {
+            ensure!(
+                matches!(
+                    c.db().status(id),
+                    Some(Status::Cancelled | Status::Declined)
+                ),
+                crate::i18n::t("contact_already_changed")
+            );
+            c.update(id, Status::Pending)?
+        }
         "accept" => c.update(id, Status::Friend)?,
         "decline" => c.update(id, Status::Declined)?,
         "block" => c.update(id, Status::Blocked)?,

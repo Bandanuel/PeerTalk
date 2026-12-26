@@ -348,3 +348,116 @@ async fn conference() -> Result<()> {
     let _ = std::fs::remove_dir_all(path);
     Ok(())
 }
+
+// No injected route at the receiver, no discovery, no relay. Every trial
+// creates two independent real endpoints and stores. Only the invite is shared.
+async fn wait_event(event: &tokio::sync::Notify, done: impl Fn() -> bool) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !done() {
+            event.notified().await
+        }
+    })
+    .await?;
+    Ok(())
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "100 independent Windows pairs, local network only"]
+async fn friend_cycles() -> Result<()> {
+    let mut times = [Vec::new(), Vec::new()];
+    let mut reused = 0;
+    let mut unique = std::collections::HashSet::new();
+    for i in 0..100 {
+        let path = std::env::temp_dir().join(format!("pt-cycle-{}", uid()));
+        let signal = std::sync::Arc::new(tokio::sync::Notify::new());
+        let mut peer = |name: &str| -> Result<Shared> {
+            let mut db = Db::load(&path.join(name))?;
+            let mut p = db.profile.clone();
+            p.lan_only = true;
+            p.lan = false;
+            p.name = name.to_owned();
+            db.configure(p)?;
+            ensure!(unique.insert(db.id()));
+            let event = signal.clone();
+            Ok(Core::new(db, move |_| event.notify_one()))
+        };
+        let a = peer("Alice")?;
+        let b = peer("Bob")?;
+        let (ea, eb) = tokio::try_join!(start(a.clone()), start(b.clone()))?;
+        let ia = display(a.db().id());
+        let ib = display(b.db().id());
+        let route = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(r) = b.route_link() {
+                    break r;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        let t = Instant::now();
+        ensure!(a.request(&route, "")? == ib);
+        let receipt = wait_event(&signal, || {
+            a.db().status(&ib) == Some(Status::Delivered)
+                && b.db().status(&ia) == Some(Status::Incoming)
+        })
+        .await;
+        if receipt.is_ok() {
+            times[0].push(t.elapsed().as_micros());
+            let t = Instant::now();
+            b.update(&ia, Status::Friend)?;
+            if wait_event(&signal, || {
+                a.connected(&ib)
+                    && b.connected(&ia)
+                    && a.db().status(&ib) == Some(Status::Friend)
+                    && b.db().status(&ia) == Some(Status::Friend)
+            })
+            .await
+            .is_ok()
+            {
+                times[1].push(t.elapsed().as_micros());
+                if a.timeline(&ib).contains("CONTACT_CHANNEL_REUSED") {
+                    reused += 1
+                }
+                ensure!(a.db().contacts.len() == 1 && b.db().contacts.len() == 1);
+            }
+        }
+        if times[1].len() <= i && i < 3 {
+            println!("A {}\nB {}", a.timeline(&ib), b.timeline(&ia));
+        }
+        if i % 10 == 9 {
+            println!(
+                "trials={} delivered={} accepted={} reused={}",
+                i + 1,
+                times[0].len(),
+                times[1].len(),
+                reused
+            )
+        }
+        tokio::join!(ea.close(), eb.close());
+        drop((a, b, ea, eb));
+        // Wait for the database handles held by endpoint tasks to drain.
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        ensure!(!path.exists());
+        if i == 2 && times[1].is_empty() {
+            anyhow::bail!("local route unavailable")
+        }
+    }
+    for (name, mut samples) in ["receipt", "accept"].into_iter().zip(times) {
+        samples.sort_unstable();
+        let n = samples.len();
+        ensure!(n > 0);
+        println!(
+            "{name} {n}/100 median_us={} p95_us={} max_us={}",
+            (samples[(n - 1) / 2] + samples[n / 2]) / 2,
+            samples[(95 * n).div_ceil(100) - 1],
+            samples[n - 1]
+        );
+        ensure!(n == 100);
+    }
+    Ok(())
+}

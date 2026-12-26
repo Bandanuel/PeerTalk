@@ -81,8 +81,18 @@ pub(super) fn register(
             crate::i18n::t("request_already_changed_2")
         );
     }
+    if p.intent == Intent::Wait {
+        ensure!(
+            expected.is_some(),
+            crate::i18n::t("no_operation_acknowledgement")
+        )
+    }
     if old.is_none() && p.intent != Intent::Offer {
+        db.withdrawn(id, p.revision, true)?;
         return Ok(None);
+    }
+    if p.intent == Intent::Offer && old.as_ref().is_none_or(|x| x.sync.remote_revision == 0) {
+        db.withdrawn(id, p.revision, false)?;
     }
     let mut contact = old.clone().unwrap_or_else(|| {
         let mut sync = SyncState::default();
@@ -99,7 +109,8 @@ pub(super) fn register(
     ensure!(contact.status != Status::Blocked, crate::i18n::t("blocked"));
     let newer = p.revision > contact.sync.remote_revision;
     ensure!(
-        newer || (contact.sync.remote == p.op && p.revision == contact.sync.remote_revision),
+        (newer && contact.sync.remote != p.op)
+            || (contact.sync.remote == p.op && p.revision == contact.sync.remote_revision),
         crate::i18n::t("outdated_action")
     );
     let was = contact.status;
@@ -120,15 +131,16 @@ pub(super) fn register(
                 contact.avatar = p.avatar.clone();
             }
             if was.pending() {
+                ensure!(
+                    newer || expected.is_some(),
+                    crate::i18n::t("outdated_action")
+                );
                 contact.status = Status::Accepting;
                 contact.sync.outstanding = true;
             }
         }
         Intent::Wait => {
-            if was.pending() {
-                contact.status = Status::Delivered;
-            }
-            if was == Status::Accepting {
+            if was.pending() || was == Status::Accepting {
                 contact.status = Status::Delivered;
             }
         }
@@ -195,22 +207,33 @@ pub(super) fn commit(c: &Core, id: &str, local: &str, remote: &str) -> Result<()
         x.sync.op == local && x.sync.remote == remote && x.status.consent(),
         crate::i18n::t("state_changed")
     );
+    let confirmed = x.status != Status::Friend;
     x.status = Status::Friend;
     x.sync.outstanding = false;
     x.sync.last_seen = chrono::Utc::now().timestamp();
     db.set(id, x)?;
     drop(db);
     c.trace(id, "CONTACT_CONFIRMED");
+    if confirmed {
+        (c.emit)(Event::Alert(crate::i18n::t("request_accepted")));
+    }
     c.changed();
     Ok(())
 }
-pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::AsyncRead + Unpin>(
+#[derive(PartialEq, Eq)]
+pub(super) enum Stage {
+    Ready,
+    Hold,
+    Done,
+}
+
+pub(super) async fn first<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::AsyncRead + Unpin>(
     c: &Core,
     id: &str,
     outbound: bool,
     w: &mut W,
     r: &mut R,
-) -> Result<bool> {
+) -> Result<Stage> {
     if outbound {
         let p = {
             let db = c.db();
@@ -245,12 +268,16 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
             }
             drop(db);
             c.changed();
-            return Ok(false);
+            return Ok(Stage::Done);
         }
         let other = a.reply.context(crate::i18n::t("no_response"))?;
         register(c, id, &other, Some(&p.op))?;
+        if other.intent == Intent::Wait {
+            c.trace(id, "CONTACT_RECEIPT");
+            return Ok(Stage::Hold);
+        }
         if other.intent != Intent::Offer {
-            return Ok(false);
+            return Ok(Stage::Done);
         }
         send(
             w,
@@ -269,6 +296,8 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
     } else {
         let p: Proposal = recv(r).await?;
         let response = register(c, id, &p, None)?;
+        let hold = p.intent == Intent::Offer
+            && response.as_ref().is_some_and(|a| a.intent == Intent::Wait);
         let both = p.intent == Intent::Offer
             && response.as_ref().is_some_and(|a| a.intent == Intent::Offer);
         let local = response.as_ref().map(|x| x.op.clone()).unwrap_or_default();
@@ -280,8 +309,11 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
             },
         )
         .await?;
+        if hold {
+            return Ok(Stage::Hold);
+        }
         if !both {
-            return Ok(false);
+            return Ok(Stage::Done);
         }
         let proof: Commit = recv(r).await?;
         ensure!(
@@ -298,7 +330,86 @@ pub(super) async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::As
         )
         .await?;
     }
-    Ok(true)
+    Ok(Stage::Ready)
+}
+
+#[cfg(test)]
+async fn handshake<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::AsyncRead + Unpin>(
+    c: &Core,
+    id: &str,
+    outbound: bool,
+    w: &mut W,
+    r: &mut R,
+) -> Result<bool> {
+    Ok(first(c, id, outbound, w, r).await? == Stage::Ready)
+}
+
+// Only negotiated on /4 or tcp/3. No chat frames or media until both commits.
+// One idle read per request. A local decision wakes it without polling or redialing.
+struct Held<'a>(&'a Core, &'a str);
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.waiting.lock().unwrap().remove(self.1);
+        self.0.dial.notify_one();
+    }
+}
+pub(super) async fn follow<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::AsyncRead + Unpin>(
+    c: &Core,
+    id: &str,
+    outbound: bool,
+    w: &mut W,
+    r: &mut R,
+) -> Result<bool> {
+    let mut generation = c.generation.subscribe();
+    let signal = Arc::new(Notify::new());
+    {
+        let mut held = c.waiting.lock().unwrap();
+        if held.len() >= 32 || held.contains_key(id) {
+            return Ok(false);
+        }
+        held.insert(id.to_owned(), signal.clone());
+    }
+    let _held = Held(c, id);
+    c.trace(id, "CONTACT_CHANNEL_READY");
+    if !matches!(
+        c.db().status(id),
+        Some(Status::Incoming | Status::Delivered)
+    ) {
+        signal.notify_one();
+    }
+    // Manual retries reuse the same operation and stream, with bounded turns.
+    for _ in 0..8 {
+        let initiate = tokio::select! {
+            _=signal.notified()=>true,
+            received=r.read_u8()=>{if received.ok()!=Some(1){return Ok(false)} false}
+            _=generation.changed()=>return Ok(false),
+            _=sleep(Duration::from_secs(120))=>return Ok(false),
+        };
+        if c.db().status(id) == Some(Status::Blocked) {
+            return Ok(false);
+        }
+        let decision = async {
+            w.write_u8(if initiate { 1 } else { 2 }).await?;
+            w.flush().await?;
+            let sender = if initiate {
+                match r.read_u8().await? {
+                    1 => outbound, // simultaneous decisions have exactly one initiator
+                    2 => true,
+                    _ => anyhow::bail!(crate::i18n::t("invalid_acknowledgement")),
+                }
+            } else {
+                false
+            };
+            c.trace(id, "CONTACT_CHANNEL_REUSED");
+            first(c, id, sender, w, r).await
+        };
+        match timeout(Duration::from_secs(15), decision).await?? {
+            Stage::Ready => return Ok(true),
+            Stage::Done => return Ok(false),
+            Stage::Hold => continue,
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -439,6 +550,42 @@ mod checks {
         std::fs::remove_dir_all(base)?;
         Ok(())
     }
+    #[tokio::test]
+    async fn cancellation_before_offer_survives_restart_and_decline() -> Result<()> {
+        let base = std::env::temp_dir().join(uid());
+        let a = new(&base.join("a"));
+        let b = new(&base.join("b"));
+        let ia = display(a.db().id());
+        let ib = display(b.db().id());
+        a.db().add(&ib)?;
+        let stale = {
+            let db = a.db();
+            proposal(&db, &db.contacts[&ib])
+        };
+        a.update(&ib, Status::Cancelled)?;
+        assert_eq!(talk(&a, &b).await?, (false, false));
+        assert!(b.db().contacts.is_empty());
+        drop(b);
+        let b = new(&base.join("b"));
+        assert!(register(&b, &ia, &stale, None).is_err());
+        assert!(b.db().contacts.is_empty());
+        a.db().add(&ib)?;
+        assert_eq!(talk(&a, &b).await?, (false, false));
+        let op = a.db().contacts[&ib].sync.op.clone();
+        assert_eq!(talk(&a, &b).await?, (false, false));
+        assert_eq!(a.db().contacts[&ib].sync.op, op);
+        assert_eq!(b.db().status(&ia), Some(Status::Incoming));
+        b.update(&ia, Status::Declined)?;
+        assert_eq!(talk(&b, &a).await?, (false, false));
+        assert_eq!(a.db().status(&ib), Some(Status::Rejected));
+        b.update(&ia, Status::Removed)?;
+        assert!(register(&b, &ia, &stale, None).is_err());
+        assert_eq!(b.db().status(&ia), Some(Status::Removed));
+        drop((a, b));
+        std::fs::remove_dir_all(base)?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn lost_message_receipt_replay() -> Result<()> {
         let base = std::env::temp_dir().join(uid());

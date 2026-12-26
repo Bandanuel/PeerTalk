@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.0-beta.2 · test build
+
+- Friend links, QR codes, local mDNS codes and optional signed network invitations with one-hour route hints. Legacy full IDs and PTI2 remain valid.
+- QUIC 4 and TCP/TLS 3 keep the authenticated request channel available for a decision. Clients can still negotiate the older exchange. Priority dialing, targeted retries, bounded cancellation records and redacted diagnostics.
+- Windows, Linux and Android share contact state and delivery receipts. See the [test report](FRIENDS_REPORT.md) for timing, limitations and outstanding device checks.
+
 ## 0.5.0-beta.1 · GitHub pre-release
 
 - English and Russian desktop and Android resources, locale detection, persisted selection and bilingual Windows setup. New demonstration screenshots.

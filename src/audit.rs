@@ -90,6 +90,8 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
             bytes: std::borrow::Cow::Owned([154u8, 181, 120, 255].repeat(256)),
         })?,
         "min" => w.set_minimized(i(1) > 0.),
+        "test-link" => return Ok(json!({"text":invite::link(a.core.db().id())})),
+        "test-nearby" => return Ok(json!({"text":u.get_nearby_code().as_str()})),
         "test-id" => return Ok(json!({"text":u.get_my_id().as_str()})),
         "test-invite" => return Ok(json!({"text":a.core.invite()?})),
         "clip" => return Ok(json!({"text":arboard::Clipboard::new()?.get_text()?})),
