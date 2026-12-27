@@ -25,7 +25,7 @@ def validate(row):
     require(row["scope"] == "windows-single-host")
     require(row["transport"] in ("none", "quic-direct", "quic-relay", "tcp-tls", "quic-unselected"))
     require(row.get("relay_dns_ok") is None or type(row["relay_dns_ok"]) is bool)
-    require(1 <= row["index"] <= (100 if row["mode"] == "known" else 20) and 2000 <= row["limit_ms"] <= 180000)
+    require(1 <= row["index"] <= (1000 if row["mode"] == "known" else 20) and 2000 <= row["limit_ms"] <= 180000)
     datetime.strptime(row["utc"], "%Y-%m-%dT%H:%M:%S.%fZ")
     for side in ("a", "b"):
         for event in row[side]:

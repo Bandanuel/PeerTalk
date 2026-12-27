@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.0-beta.4 · local test candidate
+
+- Pace full message queues and distinguish incomplete group delivery from an acknowledgement.
+- Recheck discovery independently, filter synthetic TCP addresses, keep TLS progressing during QUIC negotiation and coalesce Android network changes.
+- Page desktop history, skip redundant migration writes, add encrypted desktop profile transfer with saved chats and files.
+- Stop blocked Windows capture helpers. Preserve queued audio on duplicate packets and show arrival jitter.
+- [Test results and release blockers](FULL_AUDIT.md). Public ID reachability and physical cross-platform testing remain open.
+
 ## 0.5.0-beta.3 · test build
 
 - Separate diagnostics for DNS, Pkarr, DHT, relay selection, transport and contact receipt. Retry failed negotiation over the other available transport.

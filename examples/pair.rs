@@ -125,9 +125,9 @@ async fn side(dir: PathBuf, role: String, mode: String) -> Result<()> {
         mode.as_str(),
         "tcp" | "stale" | "both" | "invite" | "strict" | "bad-relay"
     ) {
+        // The address watcher may run after start_with returns.
+        until(|| core.route_link().is_ok(), "invitation available").await?;
         if mode == "tcp" || mode == "stale" {
-            // Use the actual bound ports, including the ephemeral fallback.
-            until(|| core.route_link().is_ok(), "invitation available").await?;
             let (_, hints, _) = invite::decode(&core.route_link()?)?;
             let mut route = hints.context("no candidate")?;
             ensure!(!route.tcp.is_empty(), "no listening TCP candidate");

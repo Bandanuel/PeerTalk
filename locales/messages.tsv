@@ -683,7 +683,7 @@ short_frame	Short frame	Короткий кадр
 no_audio_output	No audio output	Нет вывода звука
 reconnecting_3	Reconnecting…	Восстановление связи…
 finding_route	Finding route…	Поиск маршрута…
-rtt_ms_loss_kbps_buffer_ms	{} · RTT {} ms · loss {}% · {} kbps · buffer {} ms · echo {} · gaps {}	{} · RTT {} мс · потери {}% · {} кбит/с · буфер {} мс · эхо {} · пропуски {}
+rtt_ms_loss_kbps_buffer_ms	{} · RTT {} ms · loss {}% · {} kbps · buffer {} ms · jitter {} ms · echo {} · gaps {}	{} · RTT {} мс · потери {}% · {} кбит/с · буфер {} мс · джиттер {} мс · эхо {} · пропуски {}
 on_2	on	вкл
 off	off	выкл
 contact_unavailable_check_contact_approval	Contact unavailable. Check contact approval.	Контакт недоступен. Проверьте подтверждение дружбы.
@@ -795,3 +795,9 @@ route_home_match	Peer record lists our active relay	В записи собесе
 route_local_relay	Local connection confirmed	Подтверждено подключение этого устройства
 route_unacknowledged	No receipt yet	Квитанция ещё не получена
 check_network_changed	Network changed during check. Repeat the check.	Сеть изменилась во время проверки. Повторите проверку.
+incomplete_delivery	 · Not delivered to everyone	 · Доставлено не всем
+recent_page	Newer messages	Более новые сообщения
+archive_scope	ID saves your key, name and avatar. Full also saves settings, contacts, chats and files. Restore only a trusted backup. Close the old copy before using this ID elsewhere to avoid conflicts.	Копия ID содержит ключ, имя и аватар. Полная копия включает настройки, контакты, чаты и файлы. Восстанавливайте только свои копии. Закройте прежний клиент, чтобы избежать конфликтов одного ID.
+full_backup	Full backup	Полная копия
+identity_only	ID only	Только ID
+archive_history	Full export requires saved history. You can still export just your ID.	Для полной копии нужно сохранение истории. Можно перенести только ID.

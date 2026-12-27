@@ -4,6 +4,9 @@ import os, time, shutil, subprocess as sp, json, sys
 
 def create(i):
     label = f"load{i}"
+    if "--lan" in sys.argv:
+        from measure import peer
+        return peer(label)
     if source := os.environ.get("PT_QA_FIXTURE"):
         # Copies of isolated two-client fixtures created by measure.py only.
         previous = Path((Path(source) / f"user{i}.dir").read_text(encoding="utf8"))
@@ -16,6 +19,8 @@ def create(i):
 def record(label):
     cmd = ["pwsh.exe","-NoProfile","-File",str(Path(__file__).with_name("resources.ps1")),str(a.proc.pid)]
     d = json.loads(sp.check_output(cmd, creationflags=sp.CREATE_NO_WINDOW))
+    cmd[-1]=str(b.proc.pid)
+    d['viewer']=json.loads(sp.check_output(cmd,creationflags=sp.CREATE_NO_WINDOW))
     state = a('state')
     if pid := state.get('capture_pid',0):
         cmd[-1]=str(pid)
@@ -33,7 +38,7 @@ def wait_for(u, check, timeout=12):
 a,b=create(0),create(1)
 try:
     for p in (a,b): p('synthetic','Чай')
-    if not os.environ.get('PT_QA_FIXTURE'):
+    if '--lan' in sys.argv or not os.environ.get('PT_QA_FIXTURE'):
         x=a('test-invite')['text'];y=b('test-invite')['text']
         a('route',y);b('route',x)
     for p in (a,b):p.wait(lambda v:v['mesh']==1);p('select')

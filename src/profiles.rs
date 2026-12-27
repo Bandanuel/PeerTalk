@@ -69,7 +69,7 @@ pub fn choices(root: &Path) -> Result<Vec<(String, String)>> {
     items.sort_by_key(|(t, _)| (t != "default", t.clone()));
     Ok(items)
 }
-fn activate(root: &Path, tag: &str) -> Result<()> {
+pub(super) fn activate(root: &Path, tag: &str) -> Result<()> {
     let tmp = root.join(format!("next-{}", uid()));
     let mut f = fs::File::create_new(&tmp)?;
     f.write_all(tag.as_bytes())?;

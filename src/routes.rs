@@ -548,6 +548,12 @@ impl Core {
                 }
             }
         }
+        drop(db);
+        if let Some(link) = self.online(id)
+            && let Some(path) = link.conn.paths().iter().find(|p| p.is_selected())
+        {
+            s.push_str(&format!("\nQUIC_RTT_MS {}", path.rtt().as_millis()));
+        }
         if self.mode.direct_only || self.mode.lan_only {
             s.push_str(crate::i18n::t("nrelay_disabled_if_direct_connection_fails"));
         }
@@ -774,6 +780,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) -> Result<()> 
         let mut previous = SystemTime::now();
         let mut prev = addr.get();
         let mut last_probe = None;
+        let mut local_ports: Option<(Vec<SocketAddr>, Vec<SocketAddr>, Instant)> = None;
         loop {
             let now = addr.get();
             let mut udp: Vec<_> = now
@@ -837,15 +844,27 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) -> Result<()> 
                 }
             }
             udp.truncate(8);
-            let tcp = udp
-                .iter()
-                .filter_map(|a| {
-                    ports
-                        .iter()
-                        .find(|(v, _)| *v == a.is_ipv4())
-                        .map(|(_, p)| SocketAddr::new(a.ip(), *p))
-                })
-                .collect();
+            // The global address reported by QUIC may belong to a NAT. Do
+            // not advertise a local TCP port on an unassigned external IP.
+            let tcp = if let Some((known, cached, when)) = &local_ports
+                && known == &udp
+                && when.elapsed() < Duration::from_secs(60)
+            {
+                cached.clone()
+            } else {
+                let result: Vec<_> = udp
+                    .iter()
+                    .filter(|addr| local_candidate(addr))
+                    .filter_map(|a| {
+                        ports
+                            .iter()
+                            .find(|(v, _)| *v == a.is_ipv4())
+                            .map(|(_, p)| SocketAddr::new(a.ip(), *p))
+                    })
+                    .collect();
+                local_ports = Some((udp.clone(), result.clone(), Instant::now()));
+                result
+            };
             if prev != now || c.routing.addresses.lock().unwrap().is_none() {
                 c.trace(
                     "",
@@ -988,6 +1007,10 @@ async fn inspect(c: Shared, e: Endpoint, id: String) {
     c.changed();
 }
 
+fn local_candidate(a: &SocketAddr) -> bool {
+    // Bind only, no packets. This establishes local assignment, not remote reachability.
+    std::net::UdpSocket::bind(SocketAddr::new(a.ip(), 0)).is_ok()
+}
 fn candidates(
     h: Routes,
     local: bool,
@@ -1103,20 +1126,24 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 a.due = None;
             });
             let skip_cache = !c.mode.lan_only && failures % 3 == 2;
-            let mut target = c
-                .routes
-                .lock()
-                .unwrap()
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| EndpointAddr::new(pk));
-            if let Some((_, addr)) = checked
+            let mut target = if skip_cache {
+                EndpointAddr::new(pk)
+            } else {
+                c.routes
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| EndpointAddr::new(pk))
+            };
+            if !skip_cache
+                && let Some((_, addr)) = checked
                 && addr.id == pk
             {
                 target.addrs.extend(addr.addrs);
                 c.trace(&id, "CHECK_ROUTE_USED");
             }
-            if let Some(local) = c.routing.local.lock().unwrap().get(&pk) {
+            if !skip_cache && let Some(local) = c.routing.local.lock().unwrap().get(&pk) {
                 for ip in local.ip_addrs() {
                     target = target.with_ip_addr(*ip)
                 }
@@ -1170,6 +1197,16 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 let prefer_udp = target.ip_addrs().next().is_some();
                 let no_address = std::sync::atomic::AtomicBool::new(false);
                 let quic = async {
+                    if skip_cache {
+                        // Iroh may reuse a cached path even for a bare EndpointId.
+                        // Query providers directly; don't claim eviction inside Iroh.
+                        let Some(fresh) = discovery::fresh(&c, &id, pk).await else {
+                            no_address.store(true, std::sync::atomic::Ordering::Relaxed);
+                            c.trace(&id, "FRESH_NO_ADDRESS");
+                            return Err(anyhow!(crate::i18n::t("lookup_unconfirmed")));
+                        };
+                        target = fresh;
+                    }
                     c.trace(
                         &id,
                         if target.addrs.is_empty() {
@@ -1263,33 +1300,42 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     };
                 let attempt = async {
                     tokio::pin!(quic, tcp);
-                    let first = tokio::select! {
-                        result=&mut quic=>Some(result),
-                        result=&mut tcp=>match result{
-                            Ok(s)=> match negotiate_tcp(s).await{
-                                Ok(chosen)=>return Ok(chosen),
-                                Err(_)=>{c.trace(&id,"TCP_CONTACT_FALLBACK_QUIC");None}
-                            },
-                            Err(_)=>None,
+                    let link = tokio::select! {
+                        result=&mut quic=>match result {
+                            Ok(link)=>link,
+                            Err(err) if !has_tcp=>return Err(err),
+                            Err(_)=>{c.trace(&id,"QUIC_FALLBACK_TCP");return negotiate_tcp(tcp.await?).await;}
+                        },
+                        result=&mut tcp=>{
+                            if let Ok(s)=result {
+                                match negotiate_tcp(s).await{
+                                    Ok(chosen)=>return Ok(chosen),
+                                    Err(_)=>c.trace(&id,"TCP_CONTACT_FALLBACK_QUIC"),
+                                }
+                            }
+                            let link=quic.await?;
+                            let stage=negotiate(&c,&link,true).await?;
+                            return Ok(Selected::Quic(link,stage));
                         }
                     };
-                    let can_fallback = first.is_some() && has_tcp;
-                    let result = match first {
-                        Some(r) => r,
-                        None => quic.await,
+                    // Keep polling TCP/TLS, but never send concurrent proposals.
+                    let exchange = negotiate(&c, &link, true);
+                    tokio::pin!(exchange);
+                    let (result, standby) = tokio::select! {
+                        r=&mut exchange=>(r,None),
+                        s=&mut tcp=>(exchange.await,Some(s)),
                     };
-                    let failure = match result {
-                        Ok(link) => match negotiate(&c, &link, true).await {
-                            Ok(stage) => return Ok(Selected::Quic(link, stage)),
-                            Err(e) => e,
-                        },
-                        Err(err) => err,
-                    };
-                    if can_fallback {
-                        c.trace(&id, "QUIC_FALLBACK_TCP");
-                        negotiate_tcp(tcp.await?).await
-                    } else {
-                        Err(failure)
+                    match result {
+                        Ok(stage) => Ok(Selected::Quic(link.clone(), stage)),
+                        Err(err) if !has_tcp => Err(err),
+                        Err(_) => {
+                            c.trace(&id, "QUIC_FALLBACK_TCP");
+                            let stream = match standby {
+                                Some(r) => r?,
+                                None => tcp.await?,
+                            };
+                            negotiate_tcp(stream).await
+                        }
                     }
                 };
                 // Include time for a stalled PeerTalk handshake and TCP fallback.
@@ -1381,6 +1427,11 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tcp_hints_require_local_ip() {
+        assert!(local_candidate(&"127.0.0.1:12345".parse().unwrap()));
+        assert!(!local_candidate(&"192.0.2.222:23456".parse().unwrap()));
+    }
     #[test]
     fn ambiguous_matches_are_rejected() {
         let a = iroh::SecretKey::from_bytes(&random::<32>()).public();

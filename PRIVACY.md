@@ -1,4 +1,4 @@
-# PeerTalk privacy notice · 0.5.0-beta.3
+# PeerTalk privacy notice · 0.5.0-beta.4
 
 [Русский](PRIVACY.ru.md) · [Security contact](SECURITY.md)
 
@@ -19,3 +19,5 @@ This notice describes the reviewed client. Operator contact details, jurisdictio
 The friend link and QR contain a public key and checksum. The stable nearby code can link sightings of the same device. The lookup matches locally without submitting the code to a server. A network invitation adds addresses and can identify a built-in relay. Its one-hour expiry does not erase copies. QR readers and clipboard sync may keep copies. Android uses the Wi-Fi multicast permission when adding a friend or displaying your own ID.
 
 To handle cancellation before delivery the profile keeps up to 256 local sender tags and encrypted operation revisions. Diagnostic exports contain the version, platform, counters and UTC timestamps. Keys, IDs, IP addresses, message text and invitations are excluded.
+
+Desktop PTBK02 archives contain the same identity, settings, contacts, groups, saved history, queued messages and files. The snapshot can expose SQLite metadata on local temporary storage. File lengths and the archive version remain visible. Use a unique password and a trusted destination. Never send the archive with diagnostics. PTBK01 contains the identity, name and avatar only.

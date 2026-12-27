@@ -128,7 +128,11 @@ impl Db {
             }
             _ => anyhow::bail!(crate::i18n::t("unknown_action")),
         }
-        self.write_room(id, r)
+        self.write_room(id, r)?;
+        if action == "leave" {
+            self.prune_room(id)?;
+        }
+        Ok(())
     }
     pub fn apply_roster(&mut self, peer: &str, ad: &Roster) -> Result<bool> {
         ensure!(
@@ -223,24 +227,48 @@ impl Db {
         let Some(e) = self.get(&b.room, &b.uid, true)? else {
             return Ok(());
         };
-        if e.body.rev != b.rev {
+        if e.body.rev != b.rev || !e.body.targets.iter().any(|k| k == peer) {
             return Ok(());
         }
         let mut data = e.body;
-        data.targets
-            .retain(|k| k != peer && self.rooms.get(&b.room).is_some_and(|r| !r.left.contains(k)));
+        // Only a real acknowledgement removes a recipient. Preserve departed
+        // recipients in the encrypted list so a later ACK cannot mask a loss.
+        data.targets.retain(|k| k != peer);
+        let state = self.group_state(&data)?;
         let aad = format!("{}:true:{}:{}", b.room, b.uid, b.rev);
         let ct = seal(&self.keys.key, &aad, &serde_json::to_vec(&data)?)?;
         self.sql.execute(
             "UPDATE msgs SET state=?,data=? WHERE peer=? AND uid=? AND own=1 AND rev=?",
-            params![data.targets.is_empty(), ct, b.room, b.uid, b.rev],
+            params![state, ct, b.room, b.uid, b.rev],
         )?;
         Ok(())
     }
-    pub fn prune_room(&self, id: &str, departed: &str) -> Result<()> {
+    fn group_state(&self, b: &Body) -> Result<u8> {
+        let room = self
+            .rooms
+            .get(&b.room)
+            .context(crate::i18n::t("no_group"))?;
+        Ok(if b.targets.is_empty() {
+            1
+        } else if !room.active(&display(self.id()))
+            || b.targets.iter().all(|p| room.left.contains(p))
+        {
+            3
+        } else {
+            0
+        })
+    }
+    pub fn prune_room(&self, id: &str) -> Result<()> {
+        let tx = self.sql.unchecked_transaction()?;
         for e in self.query(id, "own=1 AND state=0", 256, "")? {
-            self.group_ack(departed, &e.body)?;
+            if self.group_state(&e.body)? == 3 {
+                tx.execute(
+                    "UPDATE msgs SET state=3 WHERE peer=? AND uid=? AND own=1 AND state=0",
+                    params![id, e.body.uid],
+                )?;
+            }
         }
+        tx.commit()?;
         Ok(())
     }
 }

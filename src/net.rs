@@ -723,10 +723,12 @@ async fn datagrams(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
                     v.typing = last
                 }
                 c.changed();
-                let cc = c.clone();
+                let weak = Arc::downgrade(c);
                 tokio::spawn(async move {
                     sleep(Duration::from_secs(4)).await;
-                    cc.changed()
+                    if let Some(cc) = weak.upgrade() {
+                        cc.changed()
+                    }
                 });
             }
         } else {
@@ -806,8 +808,36 @@ async fn transmit(
     }
     Ok(())
 }
+// Backpressure for large offline queues. Start the window with the
+// first packet, not when the session opens. Leave room for control frames.
+struct RequestWindow {
+    start: Instant,
+    count: u32,
+    limit: u32,
+}
+impl RequestWindow {
+    fn new(limit: u32) -> Self {
+        Self {
+            start: Instant::now(),
+            count: 0,
+            limit,
+        }
+    }
+    async fn acquire(&mut self) {
+        let window = Duration::from_secs(10);
+        if self.count >= self.limit && self.start.elapsed() < window {
+            sleep(window.saturating_sub(self.start.elapsed())).await;
+        }
+        if self.count == 0 || self.start.elapsed() >= window {
+            self.start = Instant::now();
+            self.count = 0;
+        }
+        self.count += 1;
+    }
+}
 async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) -> Result<()> {
     let mut ads = HashMap::new();
+    let mut pace = RequestWindow::new(136);
     let mut presence = None;
     let mut refresh = Instant::now();
     loop {
@@ -888,6 +918,7 @@ async fn outbox(c: &Shared, id: &str, conn: &Connection, notify: Arc<Notify>) ->
         if e.is_none() {
             tokio::select! {_=notify.notified()=>continue,_=sleep(Duration::from_secs(14))=>()}
         }
+        pace.acquire().await;
         let dur = if e.as_ref().is_some_and(|x| x.body.size > 0) {
             300
         } else {
@@ -1053,17 +1084,12 @@ async fn receive(
     Ok(())
 }
 async fn inbox(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
-    let mut start = Instant::now();
-    let mut count = 0;
+    let mut limit = RequestWindow::new(149);
     loop {
         let (mut s, mut r) = conn.accept_bi().await?;
-        if start.elapsed() > Duration::from_secs(10) {
-            start = Instant::now();
-            count = 0
-        }
-        count += 1;
+        limit.acquire().await;
         ensure!(
-            count < 150 && c.db().status(id) == Some(Status::Friend),
+            c.db().status(id) == Some(Status::Friend),
             crate::i18n::t("request_limit")
         );
         process(c, id, &mut s, &mut r).await?;
@@ -1105,7 +1131,7 @@ async fn process(
                 let new = !db.rooms.contains_key(&ad.id);
                 let changed = db.apply_roster(id, &ad)?;
                 if ad.state == 2 && changed {
-                    db.prune_room(&ad.id, id)?;
+                    db.prune_room(&ad.id)?;
                 }
                 (changed, new, db.room_access(&ad.id, id) && ad.state == 1)
             };
@@ -1144,4 +1170,25 @@ async fn process(
     }
     send(s, &Reply::Ok).await?;
     Ok(busy)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn bounded_packet_reader() {
+    for n in [0, 1, HEADER as u32, HEADER as u32 + 1, u32::MAX] {
+        let prefix = n.to_be_bytes();
+        let mut bytes = &prefix[..];
+        assert!(recv::<Envelope>(&mut bytes).await.is_err());
+    }
+    let mut frame = vec![0, 0, 0, 2, b'{', b'}'];
+    assert!(recv::<Envelope>(&mut frame.as_slice()).await.is_err());
+    for n in 0..1024u32 {
+        frame.clear();
+        let len = (n % 256) + 1;
+        frame.extend_from_slice(&len.to_be_bytes());
+        for j in 0..len {
+            frame.push((j * 31 + n) as u8);
+        }
+        assert!(recv::<Envelope>(&mut frame.as_slice()).await.is_err());
+    }
 }

@@ -328,12 +328,13 @@ struct Ui {
     quote: RefCell<String>,
     edit: RefCell<String>,
     picked: RefCell<(String, bool)>,
-    max: Cell<usize>,
+    pages: RefCell<Vec<i64>>,
+    first_row: Cell<Option<i64>>,
     last_type: Cell<Option<Instant>>,
     my_pic: RefCell<String>,
     root: PathBuf,
     drafts: RefCell<std::collections::HashMap<String, String>>,
-    pending_backup: std::sync::Arc<std::sync::Mutex<Option<Backup>>>,
+    pending_backup: std::sync::Arc<std::sync::Mutex<Option<archive::Pending>>>,
     clipboard_image: RefCell<Option<Vec<u8>>>,
     confirm_action: RefCell<Option<(String, &'static str)>>,
     last_line: RefCell<String>,
@@ -398,7 +399,8 @@ impl Ui {
         {
             u.invoke_validate_id();
         }
-        let focus = u.get_pinned()
+        let focus = self.pages.borrow().is_empty()
+            && u.get_pinned()
             && win::active()
             && u.window().is_visible()
             && !u.window().is_minimized()
@@ -666,21 +668,16 @@ impl Ui {
         let mut lines = Vec::new();
         let mut last = String::new();
         let mut day = String::new();
-        let mut rows = db.history(&selected, self.max.get() + 1, u.get_needle().as_str())?;
-        if !u.get_pinned() && !u.get_searching() && rows.len() > self.max.get() {
-            let previous = self.last_line.borrow();
-            if let Some(tail) = rows.iter().rposition(|e| e.body.uid == *previous) {
-                let added = rows.len() - 1 - tail;
-                if added > 0 {
-                    self.max.set(self.max.get() + added);
-                    rows = db.history(&selected, self.max.get() + 1, "")?;
-                }
-            }
-        }
-        u.set_earlier(rows.len() > self.max.get());
-        if rows.len() > self.max.get() {
+        // Keep only one bounded page of decrypted bodies and Slint elements.
+        const PAGE: usize = 50;
+        let before = self.pages.borrow().last().copied();
+        let mut rows = db.history_before(&selected, before, PAGE + 1, u.get_needle().as_str())?;
+        u.set_earlier(rows.len() > PAGE);
+        u.set_newer(before.is_some());
+        if rows.len() > PAGE {
             rows.remove(0);
         }
+        self.first_row.set(rows.first().map(|e| e.rowid));
         for e in rows {
             let b = &e.body;
             last = b.uid.clone();
@@ -711,7 +708,8 @@ impl Ui {
                 info.push_str(match e.state {
                     0 => crate::i18n::t("queued"),
                     1 => crate::i18n::t("delivered"),
-                    _ => crate::i18n::t("read"),
+                    2 => crate::i18n::t("read"),
+                    _ => crate::i18n::t("incomplete_delivery"),
                 })
             }
             let photo = if !e.token.is_empty() {
@@ -880,7 +878,7 @@ impl Ui {
                 u.set_tall(draft.contains('\n') || draft.len() > 60);
                 u.set_draft(draft.into());
             }
-            self.max.set(50);
+            self.pages.borrow_mut().clear();
             u.set_pinned(true);
             u.set_input_focus(u.get_input_focus() + 1);
             u.set_searching(false);
@@ -1037,6 +1035,7 @@ impl Ui {
         file: impl std::io::Read + Send + 'static,
     ) {
         let cc = self.core.clone();
+        self.pages.borrow_mut().clear();
         self.window().set_pinned(true);
         note(&self.window(), crate::i18n::t("preparing_attachment"));
         let w = self.weak.clone();
@@ -1272,6 +1271,7 @@ impl Ui {
                 c.update(&id, Status::Pending)?;
             }
             "read" => {
+                self.pages.borrow_mut().clear();
                 u.set_pinned(true);
                 self.refresh()?;
             }
@@ -1480,7 +1480,11 @@ impl Ui {
                 u.set_pass("".into());
                 self.panel("backup", crate::i18n::t("profile_backup"))
             }
-            "export" => {
+            "export" | "export-full" => {
+                let full = (key == "export-full").then(|| {
+                    let db = c.db();
+                    (db.dir.clone(), db.keys.key.clone())
+                });
                 let b = {
                     let db = c.db();
                     Backup {
@@ -1503,6 +1507,9 @@ impl Ui {
                     tokio::task::spawn_blocking(move || {
                         let result = (|| -> Result<()> {
                             use std::io::Write;
+                            if let Some((dir, key)) = full {
+                                return archive::save(&path, &pass, &dir, &b.seed, &key);
+                            }
                             let encrypted = b.export(&pass)?;
                             let mut out = fs::File::create_new(&path)
                                 .context(crate::i18n::t("choose_a_new_file_name"))?;
@@ -1542,23 +1549,11 @@ impl Ui {
                     .pick_file()
                 {
                     let pending = self.pending_backup.clone();
+                    let root = self.root.clone();
                     let weak = u.as_weak();
                     u.set_busy(crate::i18n::t("verifying_backup").into());
                     tokio::task::spawn_blocking(move || {
-                        let decoded = (|| -> Result<Backup> {
-                            ensure!(
-                                path.metadata()?.len() <= 100000,
-                                crate::i18n::t("invalid_profile_size")
-                            );
-                            let b = Backup::import(&fs::read(path)?, &pass)?;
-                            ensure!(
-                                valid_name(&b.name)
-                                    && (b.avatar.is_empty()
-                                        || BASE64.decode(b.avatar.as_bytes())?.len() == 12288),
-                                crate::i18n::t("invalid_profile_format")
-                            );
-                            Ok(b)
-                        })();
+                        let decoded = archive::prepare(&root, &path, &pass);
                         let _ = weak.upgrade_in_event_loop(move |u| {
                             u.set_busy("".into());
                             match decoded {
@@ -1577,13 +1572,13 @@ impl Ui {
             "restore-backup" if u.get_panel() == "restore-backup" => {
                 let mut pending = self.pending_backup.lock().unwrap();
                 let b = pending
-                    .as_ref()
+                    .as_mut()
                     .context(crate::i18n::t("reopen_the_backup"))?;
                 ensure!(
                     c.sound.info().is_none() && !c.sound.recording(),
                     crate::i18n::t("end_the_call_or_recording_first")
                 );
-                profiles::create(&self.root, Some(b))?;
+                b.commit(&self.root)?;
                 pending.take();
                 slint::quit_event_loop()?;
             }
@@ -1659,13 +1654,20 @@ impl Ui {
                 )
             }
             "cancel" => self.reset(),
-            "more" => {
-                self.max.set(self.max.get() + 50);
+            "more" | "newer" => {
+                if key == "more" {
+                    if let Some(n) = self.first_row.get() {
+                        self.pages.borrow_mut().push(n);
+                    }
+                } else {
+                    self.pages.borrow_mut().pop();
+                }
+                u.set_pinned(false);
                 self.refresh()?;
                 let weak = u.as_weak();
-                Timer::single_shot(Duration::from_millis(50), move || {
+                Timer::single_shot(Duration::from_millis(45), move || {
                     if let Some(u) = weak.upgrade() {
-                        u.set_keep_top(u.get_keep_top() + 1);
+                        u.set_bottom(u.get_bottom().wrapping_add(1));
                     }
                 });
             }
@@ -1722,6 +1724,7 @@ impl Ui {
                     b
                 };
                 b.text = text;
+                self.pages.borrow_mut().clear();
                 c.db().record(&id, &b, true, "")?;
                 u.set_pinned(true);
                 u.set_input_focus(u.get_input_focus() + 1);
@@ -1822,7 +1825,8 @@ fn run() -> Result<()> {
         edit: Default::default(),
         quote: Default::default(),
         picked: Default::default(),
-        max: Cell::new(50),
+        pages: Default::default(),
+        first_row: Cell::new(None),
         last_type: Default::default(),
         my_pic: Default::default(),
         root,
@@ -1844,7 +1848,7 @@ fn run() -> Result<()> {
     u.on_filter(move || a.report(a.refresh()));
     let a = app.clone();
     u.on_find(move || {
-        a.max.set(50);
+        a.pages.borrow_mut().clear();
         a.report(a.refresh())
     });
     let a = app.clone();
@@ -2087,3 +2091,5 @@ mod tests;
 
 #[cfg(test)]
 mod mesh_tests;
+#[cfg(test)]
+mod stability_tests;

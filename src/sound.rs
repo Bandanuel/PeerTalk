@@ -58,12 +58,15 @@ pub struct Audio {
     pub underruns: AtomicUsize,
     pub loss: AtomicUsize,
     pub buffer_ms: AtomicUsize,
+    pub jitter_ms: AtomicUsize,
     pub bitrate: AtomicUsize,
     pub aec: AtomicBool,
     pub test: AtomicBool,
     pub ptt: AtomicBool,
     pub latest: Mutex<Option<(Vec<u8>, u32, u32)>>,
     pub preview: AtomicUsize,
+    #[cfg(windows)]
+    pub capture_stop: tokio::sync::Notify,
     pub sharing: AtomicBool,
     pub loopback: AtomicBool,
     pub camera: AtomicBool,
@@ -364,6 +367,7 @@ struct Call {
     departed: HashSet<String>,
 }
 pub(super) struct Chunk {
+    at: Instant,
     peer: String,
     seq: u32,
     system: bool,
@@ -431,6 +435,7 @@ impl Audio {
             self.loss.load(Relaxed),
             self.bitrate.load(Relaxed),
             self.buffer_ms.load(Relaxed),
+            self.jitter_ms.load(Relaxed),
             if self.aec.load(Relaxed) {
                 crate::i18n::t("on_2")
             } else {
@@ -533,6 +538,8 @@ impl Audio {
         self.sharing.store(false, Relaxed);
         self.loopback.store(false, Relaxed);
         self.preview.fetch_add(1, Relaxed);
+        #[cfg(windows)]
+        self.capture_stop.notify_waiters();
         self.latest.lock().unwrap().take();
     }
     pub fn disconnected(&self, id: &str) {
@@ -715,6 +722,7 @@ impl Audio {
             self.bitrate.store(0, Relaxed);
             self.loss.store(0, Relaxed);
             self.buffer_ms.store(0, Relaxed);
+            self.jitter_ms.store(0, Relaxed);
             self.aec.store(false, Relaxed);
             self.ptt.store(false, Relaxed);
             self.muted.store(false, Relaxed);
@@ -827,6 +835,7 @@ impl Audio {
                 self.system_received.fetch_add(b.len(), Relaxed);
             }
             let _ = v.rx.try_send(Chunk {
+                at: Instant::now(),
                 peer: id.into(),
                 seq: u32::from_be_bytes(b[9..13].try_into().unwrap()),
                 system: b[0] == 24,

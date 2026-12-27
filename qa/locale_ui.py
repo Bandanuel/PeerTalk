@@ -8,7 +8,7 @@ for lang in ("ru", "en"):
         try:
             state = p("state")
             assert abs(state["size"][2] - scale) < .01
-            for panel in ("settings","add","voice"):
+            for panel in ("settings","add","voice","backup"):
                 assert p("act",panel)["panel"]
                 if panel=="add":
                     p("type","PT-0",delay=.2)

@@ -195,8 +195,12 @@ impl Keys {
         })
     }
     pub fn create(dir: &Path, seed: &[u8; 32]) -> Result<()> {
-        let mut b = Zeroizing::new(seed.to_vec());
-        b.extend_from_slice(&random::<32>());
+        Self::create_with(dir, seed, &Zeroizing::new(random::<32>()))
+    }
+    pub(crate) fn create_with(dir: &Path, seed: &[u8; 32], key: &[u8; 32]) -> Result<()> {
+        let mut b = Zeroizing::new(Vec::with_capacity(64));
+        b.extend_from_slice(seed);
+        b.extend_from_slice(key);
         let tmp = dir.join("keys.new");
         ensure!(
             !dir.join("keys.dpapi").try_exists()? && !dir.join("peertalk.db").try_exists()?,
@@ -251,7 +255,7 @@ impl Drop for Backup {
         self.seed.zeroize()
     }
 }
-fn derive(pass: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+pub(crate) fn derive(pass: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     ensure!(
         pass.chars().count() >= 12,
         crate::i18n::t("use_at_least_12_characters_for_2")

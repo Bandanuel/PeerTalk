@@ -434,6 +434,8 @@ fn compress(e: &mut OpusEncoder, x: &Frame, quality: u8, loss: u8) -> Result<Vec
     Ok(b[..n].to_vec())
 }
 struct Track {
+    arrival: Option<(u32, Instant)>,
+    jitter: f32,
     decoder: OpusDecoder,
     queue: BTreeMap<u32, Vec<u8>>,
     seq: Option<u32>,
@@ -451,6 +453,8 @@ impl Track {
             decoder: OpusDecoder::new(48000, 1)
                 .map_err(|_| anyhow::anyhow!(crate::i18n::t("decoder")))?,
             queue: BTreeMap::new(),
+            arrival: None,
+            jitter: 0.,
             seq: None,
             wait: 0,
             delay: 2,
@@ -461,7 +465,14 @@ impl Track {
             stable: 0,
         })
     }
+    #[cfg(test)]
     fn push(&mut self, n: u32, data: Vec<u8>) {
+        self.push_at(n, data, Instant::now())
+    }
+    fn push_at(&mut self, n: u32, data: Vec<u8>, at: Instant) {
+        if self.queue.contains_key(&n) {
+            return;
+        }
         if let Some(s) = self.seq {
             if n < s {
                 return;
@@ -471,6 +482,17 @@ impl Track {
                 self.seq = None;
                 self.wait = 0;
             }
+        }
+        if let Some((last, time)) = self.arrival
+            && n > last
+            && n - last <= 10
+        {
+            let delta =
+                at.saturating_duration_since(time).as_secs_f32() * 1000. - (n - last) as f32 * 20.;
+            self.jitter += (delta.abs() - self.jitter) / 16.;
+        }
+        if self.arrival.is_none_or(|(last, _)| n > last) {
+            self.arrival = Some((n, at));
         }
         if self.queue.len() >= 10 {
             self.queue.pop_first();
@@ -723,7 +745,10 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
             if !tracks.contains_key(&key) {
                 tracks.insert(key.clone(), Track::new()?);
             }
-            tracks.get_mut(&key).unwrap().push(item.seq, item.data);
+            tracks
+                .get_mut(&key)
+                .unwrap()
+                .push_at(item.seq, item.data, item.at);
         }
         let mut loss = 0u8;
         for ((key, _), v) in &mut tracks {
@@ -739,6 +764,14 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
                 .get_or_insert_with(Instant::now);
         }
         audio.loss.store(loss as usize, Relaxed);
+        audio.jitter_ms.store(
+            tracks
+                .values()
+                .map(|v| v.jitter.round() as usize)
+                .max()
+                .unwrap_or(0),
+            Relaxed,
+        );
         audio.buffer_ms.store(
             tracks
                 .values()
@@ -880,9 +913,11 @@ mod checks {
         std::thread::Builder::new()
             .stack_size(8 << 20)
             .spawn(|| {
-                let mut o = Options::default();
-                o.push = true;
-                o.agc = false;
+                let mut o = Options {
+                    push: true,
+                    agc: false,
+                    ..Default::default()
+                };
                 let mut d = Dsp::default();
                 let mut e = encoder().unwrap();
                 let mut t = Track::new().unwrap();

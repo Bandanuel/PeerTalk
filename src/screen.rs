@@ -92,6 +92,8 @@ fn capture(
     rt: tokio::runtime::Handle,
 ) -> Result<()> {
     let mut source = backend::Source::start(t)?;
+    #[cfg(windows)]
+    source.watch(c, token, &rt);
     let mut rgb = Vec::new();
     let mut previous = None;
     let mut send_last = false;
@@ -132,10 +134,18 @@ fn capture(
                 active = Instant::now();
                 previous = Some(hash);
                 fresh = true;
+                jpeg.clear();
+                let mut latest = c.sound.latest.lock().unwrap();
                 if c.sound.preview.load(Relaxed) != token {
                     break;
                 }
-                *c.sound.latest.lock().unwrap() = Some((rgb.clone(), w, h));
+                if let Some(frame) = latest.as_mut() {
+                    frame.0.clone_from(&rgb);
+                    frame.1 = w;
+                    frame.2 = h;
+                } else {
+                    *latest = Some((rgb.clone(), w, h));
+                }
             }
         }
         ensure!(
@@ -150,7 +160,7 @@ fn capture(
             && !rgb.is_empty()
             && let Some((_, w, h)) = previous
         {
-            if fresh || !send_last {
+            if jpeg.is_empty() {
                 jpeg = encode(&rgb, w, h, if slow > 2 { 45 } else { 70 })
                     .or_else(|_| encode(&rgb, w, h, 32))?;
             }

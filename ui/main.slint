@@ -117,7 +117,7 @@ export component Main inherits Window {
     in-out property <[Buddy]> profiles;
     in-out property <string> busy;
     in-out property <bool> pinned:true;
-    in-out property <int> keep-top;
+    in-out property <bool> newer;
     in-out property <int> input-focus;
     in-out property <string> transfer;
     in-out property <bool> action-cancel;
@@ -335,17 +335,13 @@ export component Main inherits Window {
                         if root.lines.length==0:Label{text:root.needle==""?Language.msg-no_messages_yet:Language.msg-no_matches;horizontal-alignment:center;color:#7e8b72;}
                         msgs:=ScrollView {horizontal-scrollbar-policy:always-off;
                             property <int> scroll-to-end: root.bottom;
-                            property <int> restore-top:root.keep-top;
-                            property <length> loaded-height;
-                            property <length> saved-y;
-                            changed restore-top=>{if self.loaded-height>0px {self.content-y=min(0px,self.saved-y + self.loaded-height - self.content-height); self.loaded-height=0px;}}
                             changed scroll-to-end => {self.content-y=0px - max(0px,self.content-height - self.visible-height);root.pinned=true;}
                             changed content-y=>{root.scroll-pos=0px - self.content-y;}
-                            changed content-height=>{root.scroll-max=self.content-height - self.visible-height;if root.pinned && self.loaded-height==0px {self.content-y=min(0px,self.visible-height - self.content-height);}}
-                            changed visible-height=>{root.scroll-max=self.content-height - self.visible-height;if root.pinned && self.loaded-height==0px {self.content-y=min(0px,self.visible-height - self.content-height);}}
+                            changed content-height=>{root.scroll-max=self.content-height - self.visible-height;if root.pinned {self.content-y=min(0px,self.visible-height - self.content-height);}}
+                            changed visible-height=>{root.scroll-max=self.content-height - self.visible-height;if root.pinned {self.content-y=min(0px,self.visible-height - self.content-height);}}
                             scrolled=>{root.pinned=self.content-y+self.content-height<=self.visible-height + 25px;}
                             VerticalLayout {alignment:start;padding:15px;spacing:9px;
-                                if root.earlier:Button{locked:root.panel!="";flat:true;title:Language.msg-load_earlier_messages;clicked=>{msgs.loaded-height=msgs.content-height;msgs.saved-y=msgs.content-y;root.act("more");}}
+                                if root.earlier:Button{locked:root.panel!="";flat:true;title:Language.msg-load_earlier_messages;clicked=>{root.act("more");}}
                                 for m in root.lines:VerticalLayout{spacing:5px;
                                     if m.day!="": Label {text:m.day;horizontal-alignment:center;font-size:12px;color:#7b866d;height:28px;}
                                     HorizontalLayout {cross-axis-alignment:center;
@@ -372,10 +368,11 @@ export component Main inherits Window {
                                         if !m.mine:Rectangle{horizontal-stretch:1;min-width:root.tiny?5px:47px;}
                                     }
                                 }
+                                if root.newer:Button{locked:root.panel!="";flat:true;title:Language.msg-recent_page;clicked=>{root.act("newer");}}
                             }
                         }
                     }
-                    if root.ready && !root.pinned && (root.height>=320px || (!root.searching && root.compose-mode=="" && root.transfer=="")):Button{locked:root.panel!="";title:Language.msg-new_messages;height:28px;flat:true;clicked=>{root.bottom+=1;root.act("read");}}
+                    if root.ready && (root.newer || !root.pinned) && (root.height>=320px || (!root.searching && root.compose-mode=="" && root.transfer=="")):Button{locked:root.panel!="";title:Language.msg-new_messages;height:28px;flat:true;clicked=>{root.bottom+=1;root.act("read");}}
                     if root.ready && root.transfer!="" && (root.height>=320px || (!root.searching && root.compose-mode=="")):Rectangle{height:33px;background:#edf4e2;
                         HorizontalLayout{cross-axis-alignment:center;padding-left:12px;Label{text:root.transfer;font-size:12px;}Button{locked:root.panel!="";height:26px;title:Language.msg-cancel;clicked=>{root.act("cancel-file");}}}
                     }
@@ -632,11 +629,12 @@ export component Main inherits Window {
                     Button{title:Language.msg-export_and_import_profile;clicked=>{root.act("backup");}}
                 }
                 if root.panel=="backup":VerticalLayout{spacing:12px;
-                    Label{text:Language.msg-a_backup_contains_your_key_name;wrap:word-wrap;}
+                    Label{text:Language.msg-archive_scope;wrap:word-wrap;}
                     Field{initial-focus:true;value<=>root.pass;secret:true;hint:Language.msg-password_at_least_12_characters;}
                     Label{text:Language.msg-keep_your_password_somewhere_safe_peertalk;wrap:word-wrap;color:#738366;}
                     VerticalLayout {spacing:7px;
-                        Button{enabled:root.busy=="";title:Language.msg-save_backup;green:true;clicked=>{root.act("export");}}
+                        Button{enabled:root.busy=="";title:Language.msg-identity_only;clicked=>{root.act("export");}}
+                    Button{enabled:root.busy=="";title:Language.msg-full_backup;green:true;clicked=>{root.act("export-full");}}
                         Button{enabled:root.busy=="";title:Language.msg-import;clicked=>{root.act("import");}}
                     }
                 }
@@ -670,7 +668,7 @@ export component Main inherits Window {
                 if root.panel=="about":VerticalLayout{spacing:11px;
                     Button{title:Language.msg-verify_update_file;clicked=>{root.act("verify-package");}}
                     Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:75px;height:75px;}
-                    Label{wrap:word-wrap;text:"PeerTalk 0.5.0-beta.3  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
+                    Label{wrap:word-wrap;text:"PeerTalk 0.5.0-beta.4  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
                     Label{text:Language.msg-messages_and_calls_use_an_encrypted;wrap:word-wrap;}
                     Label{text:Language.msg-direct_connections_reveal_your_ip_to;wrap:word-wrap;color:#68765c;}
                     Button{title:Language.msg-network_settings;clicked=>{root.act("settings");}}

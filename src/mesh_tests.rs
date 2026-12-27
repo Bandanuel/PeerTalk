@@ -160,7 +160,7 @@ async fn conference() -> Result<()> {
             .all(|client| mobile::service(client)["stage"] == 0)
     })
     .await?;
-    for n in [2, 3, 4, 8] {
+    for n in [2, 3, 4, 6, 8] {
         for p in &peers[..n] {
             p.sound.received.store(0, Relaxed);
         }
@@ -258,9 +258,24 @@ async fn conference() -> Result<()> {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(3u64)
-                .min(3600);
+                .min(72 * 3600);
             let before = a.sound.received.load(Relaxed);
-            tokio::time::sleep(Duration::from_secs(secs)).await;
+            let mut previous = before;
+            let mut remaining = secs;
+            while remaining > 0 {
+                let step = remaining.min(30);
+                tokio::time::sleep(Duration::from_secs(step)).await;
+                let now = a.sound.received.load(Relaxed);
+                ensure!(
+                    now > previous && ids.iter().skip(1).all(|id| a.mesh(id)),
+                    "8-way media interrupted"
+                );
+                previous = now;
+                remaining -= step;
+                if remaining.is_multiple_of(600) {
+                    println!("soak remaining_s={remaining} received={}", now - before);
+                }
+            }
             println!(
                 "8-way received {} payload bytes over {} seconds",
                 a.sound.received.load(Relaxed) - before,
@@ -361,12 +376,17 @@ async fn wait_event(event: &tokio::sync::Notify, done: impl Fn() -> bool) -> Res
     Ok(())
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "100 independent Windows pairs, local network only"]
+#[ignore = "isolated local pairs, PT_CONTACT_CYCLES=1..1000"]
 async fn friend_cycles() -> Result<()> {
     let mut times = [Vec::new(), Vec::new()];
     let mut reused = 0;
     let mut unique = std::collections::HashSet::new();
-    for i in 0..100 {
+    let total = std::env::var("PT_CONTACT_CYCLES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(100)
+        .clamp(1, 1000);
+    for i in 0..total {
         let path = std::env::temp_dir().join(format!("pt-cycle-{}", uid()));
         let signal = std::sync::Arc::new(tokio::sync::Notify::new());
         let mut peer = |name: &str| -> Result<Shared> {
@@ -456,7 +476,10 @@ async fn friend_cycles() -> Result<()> {
         tokio::join!(ea.close(), eb.close());
         drop((a, b, ea, eb));
         // Wait for the database handles held by endpoint tasks to drain.
-        for _ in 0..50 {
+        for attempt in 0..500 {
+            if attempt == 50 {
+                println!("slow close at cycle {}", i + 1);
+            }
             if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
                 break;
             }
@@ -472,12 +495,12 @@ async fn friend_cycles() -> Result<()> {
         let n = samples.len();
         ensure!(n > 0);
         println!(
-            "{name} {n}/100 median_us={} p95_us={} max_us={}",
+            "{name} {n}/{total} median_us={} p95_us={} max_us={}",
             (samples[(n - 1) / 2] + samples[n / 2]) / 2,
             samples[(95 * n).div_ceil(100) - 1],
             samples[n - 1]
         );
-        ensure!(n == 100);
+        ensure!(n == total);
     }
     Ok(())
 }

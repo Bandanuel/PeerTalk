@@ -149,7 +149,8 @@ pub(super) async fn handshake<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + 
         },
     );
     let result = timeout(
-        Duration::from_secs(14),
+        // A standby inbound socket can wait through the 15 s QUIC exchange.
+        Duration::from_secs(if outbound { 14 } else { 22 }),
         sync::first(c, id, outbound, &mut w, &mut r),
     )
     .await;
@@ -229,15 +230,9 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     // One request and one response per turn. Both sides get a bounded slot
     // even when one sender has a long offline queue.
     let io = async {
-        let mut budget = 0;
-        let mut since = Instant::now();
+        let mut pace = RequestWindow::new(if outbound { 165 } else { 179 });
         loop {
-            if since.elapsed() > Duration::from_secs(10) {
-                budget = 0;
-                since = Instant::now();
-            }
-            budget += 1;
-            ensure!(budget < 180, crate::i18n::t("request_limit"));
+            pace.acquire().await;
             let mut busy = false;
             if !outbound {
                 busy = process(&c, &id, &mut w, &mut r).await?;

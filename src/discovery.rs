@@ -305,6 +305,19 @@ impl AddressLookup for Service {
     }
 }
 
+pub(super) async fn fresh(c: &Shared, id: &str, pk: EndpointId) -> Option<EndpointAddr> {
+    let services = c.routing.services.lock().unwrap().clone();
+    let mut jobs = stream::FuturesUnordered::new();
+    for service in &services {
+        jobs.push(service.one(pk, id, "FRESH_"));
+    }
+    while let Some(answer) = jobs.next().await {
+        if let Some(Ok(item)) = answer {
+            return Some(item.into_endpoint_addr());
+        }
+    }
+    None
+}
 pub(super) async fn probe(c: &Shared, e: &Endpoint, id: &str, pk: EndpointId) {
     let services = c.routing.services.lock().unwrap().clone();
     let mut tasks = stream::FuturesUnordered::new();
@@ -468,6 +481,7 @@ mod tests {
         let log = c.timeline(&id);
         assert!(log.contains("CHECK_CUSTOM_EMPTY_RECORD") && log.contains("CHECK_NO_USABLE_ROUTE"));
         assert!(c.routing.attempts.lock().unwrap()[&id].checked.is_none());
+        assert!(fresh(&c, &id, pk).await.is_none());
         let dht = Arc::new(Memory {
             record: mixed(),
             ..Default::default()
@@ -478,6 +492,7 @@ mod tests {
             .unwrap()
             .push(service(Source::Dht, &dht, Arc::downgrade(&c)));
         probe(&c, &ep, &id, pk).await;
+        assert!(fresh(&c, &id, pk).await.is_some());
         let report = c.diagnostics(&id);
         assert!(
             report.contains("CHECK_DHT_IP_AND_RELAY") && report.contains("SELF_DHT_IP_AND_RELAY")
@@ -496,6 +511,10 @@ mod tests {
         );
         c.refresh_routes();
         assert!(c.routing.attempts.lock().unwrap()[&id].checked.is_none());
+        // The previously checked address is gone. The independent DHT record remains.
+        assert!(fresh(&c, &id, pk).await.is_some());
+        c.routing.services.lock().unwrap().clear();
+        assert!(fresh(&c, &id, pk).await.is_none());
         let other = Item::new(
             lookup::EndpointInfo::from_parts(key(), mixed()),
             "test",

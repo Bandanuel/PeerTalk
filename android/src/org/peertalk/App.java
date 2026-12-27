@@ -55,10 +55,29 @@ public final class App extends Application {
                 ready=true;
                 ConnectivityManager cm=getSystemService(ConnectivityManager.class);
                 cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback(){
-                    final Runnable retry=()->worker.execute(()->run("retry"));
-                    private void changed(){ui.removeCallbacks(retry);ui.postDelayed(retry,900);}
-                    @Override public void onAvailable(Network net){changed();}
-                    @Override public void onLost(Network net){changed();}
+                    private Network active;
+                    private java.util.Set<LinkAddress> addresses;
+                    private boolean scheduled;
+                    private long next;
+                    private void changed(){
+                        // Coalesce a burst, but never postpone a pending retry indefinitely.
+                        ui.post(()->{
+                            if(scheduled)return;
+                            scheduled=true;
+                            ui.postDelayed(()->{
+                                scheduled=false;
+                                next=android.os.SystemClock.uptimeMillis()+4000;
+                                worker.execute(()->run("retry"));
+                            },Math.max(900L,next-android.os.SystemClock.uptimeMillis()));
+                        });
+                    }
+                    @Override public void onAvailable(Network net){active=net;addresses=null;changed();}
+                    @Override public void onLinkPropertiesChanged(Network net,LinkProperties properties){
+                        if(!net.equals(active))return;
+                        java.util.Set<LinkAddress> current=new java.util.HashSet<>(properties.getLinkAddresses());
+                        if(!current.equals(addresses)){addresses=current;changed();}
+                    }
+                    @Override public void onLost(Network net){if(net.equals(active)){active=null;addresses=null;changed();}}
                 });
             }catch(Exception e){error=Strings.t("cannot_start_networking_or_open_profile");}
         });

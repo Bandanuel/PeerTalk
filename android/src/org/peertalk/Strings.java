@@ -40,6 +40,7 @@ final class Strings {
             case "create_group": return ru ? "Создать группу" : "Create group";
             case "create_separate_profile": return ru ? "Создать отдельный профиль" : "Create separate profile";
             case "decline": return ru ? "Отклонить" : "Decline";
+            case "delivered": return ru ? " · Доставлено" : " · Delivered";
             case "device_unavailable": return ru ? "Устройство недоступно" : "Device unavailable";
             case "devices_and_volume": return ru ? "Устройства и громкость" : "Devices and volume";
             case "done": return ru ? "Готово" : "Done";
@@ -59,6 +60,7 @@ final class Strings {
             case "id_unavailable": return ru ? "ID недоступен" : "ID unavailable";
             case "in_call": return ru ? "В разговоре · " : "In call · ";
             case "incoming_call": return ru ? "Входящий звонок · " : "Incoming call · ";
+            case "incomplete_delivery": return ru ? " · Доставлено не всем" : " · Not delivered to everyone";
             case "join": return ru ? "Вступить" : "Join";
             case "link_info": return ru ? "Передайте ссылку или QR лично. Вставьте ссылку в «Добавить друга». Она содержит публичный ID без IP-адресов." : "Share this link or QR privately. Paste it in Add a friend. It contains your public ID without IP addresses.";
             case "message_3": return ru ? "Сообщение" : "Message";
@@ -87,6 +89,8 @@ final class Strings {
             case "profile_selected_reopen_peertalk": return ru ? "Профиль выбран. Откройте PeerTalk снова." : "Profile selected. Reopen PeerTalk.";
             case "profiles": return ru ? "Профили" : "Profiles";
             case "protect_profile": return ru ? "Защитить профиль" : "Protect profile";
+            case "queued": return ru ? " · В очереди" : " · Queued";
+            case "read": return ru ? " · Прочитано" : " · Read";
             case "refresh": return ru ? "Обновить" : "Refresh";
             case "reply": return ru ? "Ответить" : "Reply";
             case "request_confirm": return ru ? "Принято · сверяем контакт…" : "Accepted · syncing contact…";

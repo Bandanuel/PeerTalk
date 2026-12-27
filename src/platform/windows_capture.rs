@@ -101,25 +101,31 @@ impl Drop for CaptureGuard {
 // Anonymous pipes are inherited by this child only. No network or profile is opened here.
 pub static PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub struct Source {
-    process: Child,
+    process: std::sync::Arc<std::sync::Mutex<Child>>,
+    watchdog: Option<tokio::task::JoinHandle<()>>,
+    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     input: Option<ChildStdin>,
     output: ChildStdout,
 }
 impl Drop for Source {
     fn drop(&mut self) {
+        if let Some(task) = self.watchdog.take() {
+            task.abort();
+        }
         self.input.take();
+        let mut process = self.process.lock().unwrap();
         for _ in 0..40 {
-            if let Ok(Some(_)) = self.process.try_wait() {
+            if let Ok(Some(_)) = process.try_wait() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        if self.process.try_wait().ok().flatten().is_none() {
-            let _ = self.process.kill();
+        if process.try_wait().ok().flatten().is_none() {
+            let _ = process.kill();
         }
-        let _ = self.process.wait();
+        let _ = process.wait();
         let _ = PID.compare_exchange(
-            self.process.id(),
+            process.id(),
             0,
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
@@ -141,9 +147,14 @@ impl Source {
                 .stdout
                 .take()
                 .context(crate::i18n::t("no_capture_output"))?,
-            process: child,
+            process: std::sync::Arc::new(std::sync::Mutex::new(child)),
+            watchdog: None,
+            progress: Default::default(),
         };
-        PID.store(source.process.id(), std::sync::atomic::Ordering::Relaxed);
+        PID.store(
+            source.process.lock().unwrap().id(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let input = source
             .input
             .as_mut()
@@ -152,6 +163,32 @@ impl Source {
         input.write_all(b"\n")?;
         Ok(source)
     }
+    // A synchronous pipe read cannot check the preview generation while blocked.
+    // Kill only our own child via its open handle, even if a PID is reused.
+    pub fn watch(&mut self, c: &crate::net::Shared, token: usize, rt: &tokio::runtime::Handle) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (child, progress, c) = (self.process.clone(), self.progress.clone(), c.clone());
+        self.watchdog = Some(rt.spawn(async move {
+            let mut previous = progress.load(Relaxed);
+            loop {
+                let stop = c.sound.capture_stop.notified();
+                if c.sound.preview.load(Relaxed) != token {
+                    break;
+                }
+                tokio::select! {
+                    _=stop=>break,
+                    _=tokio::time::sleep(std::time::Duration::from_secs(6))=>{
+                        let current=progress.load(Relaxed);
+                        if current==previous {break;}
+                        previous=current;
+                    }
+                }
+            }
+            if let Ok(mut process) = child.lock() {
+                let _ = process.kill();
+            }
+        }));
+    }
     pub fn next(&mut self, small: bool, rgb: &mut Vec<u8>) -> Result<Option<(u32, u32)>> {
         self.input
             .as_mut()
@@ -159,6 +196,8 @@ impl Source {
             .write_all(&[(!small) as u8])?;
         let mut head = [0; 4];
         self.output.read_exact(&mut head)?;
+        self.progress
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let w = u16::from_le_bytes([head[0], head[1]]) as u32;
         let h = u16::from_le_bytes([head[2], head[3]]) as u32;
         if w == 0 && h == 0 {
@@ -360,5 +399,58 @@ fn capture(t: Target, mut input: impl Read) -> Result<()> {
             write(&mut out, 0, 0, &[])?;
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unresponsive_capture_pipe_is_released() -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::{Duration, Instant};
+    const FLAG: &str = "PT_QA_IDLE_PIPE";
+    if std::env::var_os(FLAG).is_some() {
+        std::thread::sleep(Duration::from_secs(15));
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("pt-watch-{}", crate::vault::uid()));
+    let c = crate::net::Core::new(crate::db::Db::load(&dir)?, |_| {});
+    for cancel in [true, false] {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("unresponsive_capture_pipe_is_released")
+            .env(FLAG, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()?;
+        let mut source = Source {
+            input: child.stdin.take(),
+            output: child.stdout.take().unwrap(),
+            process: std::sync::Arc::new(std::sync::Mutex::new(child)),
+            progress: Default::default(),
+            watchdog: None,
+        };
+        let started = Instant::now();
+        source.watch(
+            &c,
+            c.sound.preview.load(Relaxed),
+            &tokio::runtime::Handle::current(),
+        );
+        // Drain even the test runner's banner and exercise the blocked read until EOF.
+        let read = tokio::task::spawn_blocking(move || {
+            std::io::copy(&mut source.output, &mut std::io::sink())
+        });
+        if cancel {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            c.sound.stop_share();
+        }
+        tokio::time::timeout(Duration::from_secs(if cancel { 3 } else { 10 }), read).await???;
+        println!(
+            "capture cancel={cancel} drain_ms={}",
+            started.elapsed().as_millis()
+        );
+    }
+    drop(c);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

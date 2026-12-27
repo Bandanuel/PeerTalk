@@ -38,9 +38,10 @@ public static class PeerTalkIdle {
 }
 "@
 }
+$startTimer = [Diagnostics.Stopwatch]::StartNew()
 $client = Start-Process -FilePath $binary -WindowStyle Hidden -PassThru -ArgumentList ('--profile "'+$tempProfile+'"')
 try {
-    [void]$client.WaitForInputIdle(10000)
+    if ($client.WaitForInputIdle(10000)) { $readyMs=$startTimer.ElapsedMilliseconds }
     Start-Sleep -Seconds 12
     foreach ($mode in 'window','tray') {
         if ($mode -eq 'tray') {
@@ -59,6 +60,9 @@ try {
         [ordered]@{
             version=$version
             mode=$mode
+            inputIdleMs=$readyMs
+            handles=$client.HandleCount
+            threads=$client.Threads.Count
             WS=[math]::Round($client.WorkingSet64/1MB,2)
             PrivateWS=[math]::Round($priv/1MB,2)
             PrivateBytes=[math]::Round($client.PrivateMemorySize64/1MB,2)

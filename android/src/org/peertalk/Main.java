@@ -237,6 +237,14 @@ public final class Main extends Activity {
             LinearLayout r=row(content);r.setGravity(own?Gravity.END:Gravity.START);
             r.setPadding(own?dp(34):0,dp(4),own?0:dp(34),dp(4));
             TextView bubble=text((!own&&peer.startsWith("g-")?m.optString("author")+"\n":"")+m.optString("text"),16,ink);
+            if(own){
+                switch(m.optInt("state",-1)){
+                    case 0: bubble.append(Strings.t("queued")); break;
+                    case 1: bubble.append(Strings.t("delivered")); break;
+                    case 2: bubble.append(Strings.t("read")); break;
+                    case 3: bubble.append(Strings.t("incomplete_delivery")); break;
+                }
+            }
             fill(bubble,own?mint:0xffffffff,16);bubble.setTextIsSelectable(true);r.addView(bubble,-2,-2);
         }
         if(item.optInt("unread")>0)send("read","id",peer);

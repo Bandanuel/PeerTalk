@@ -244,6 +244,7 @@ pub fn short(s: &str, n: usize) -> String {
 }
 #[derive(Clone)]
 pub struct Entry {
+    pub rowid: i64,
     pub body: Body,
     pub own: bool,
     pub stamp: i64,
@@ -261,6 +262,9 @@ pub struct Db {
     reserved: Arc<AtomicU64>,
     volatile: bool,
 }
+#[cfg(not(target_os = "android"))]
+#[path = "archive.rs"]
+pub mod archive;
 #[path = "profiles.rs"]
 pub mod profiles;
 impl Db {
@@ -295,6 +299,7 @@ impl Db {
         )?;
         let mut rooms = BTreeMap::new();
         let mut contacts = BTreeMap::new();
+        let mut migrated = Vec::new();
         let mut profile = Profile::default();
         {
             let mut s = sql.prepare("SELECT id,data FROM objects")?;
@@ -314,6 +319,7 @@ impl Db {
                     }
                     let mut contact: Contact = serde_json::from_slice(&data)?;
                     if contact.sync.op.is_empty() {
+                        migrated.push(id.clone());
                         contact.sync.advance();
                         // 0.1.x could persist Friend before the other end received consent.
                         if contact.status == Status::Friend {
@@ -373,9 +379,13 @@ impl Db {
         };
         db.put("me", &db.profile)?;
         // Persist migration before any network task can observe the operation IDs.
-        for (id, c) in &db.contacts {
-            if c.sync.remote.is_empty() {
-                db.put(id, c)?;
+        for id in migrated {
+            db.put(&id, &db.contacts[&id])?;
+        }
+        // Reconcile a crash between persisting a departure and pruning its queue.
+        for (id, room) in &db.rooms {
+            if !room.left.is_empty() {
+                db.prune_room(id)?;
             }
         }
         let mut q = db.sql.prepare(
@@ -589,7 +599,7 @@ impl Db {
         accept: impl Fn(&Body) -> bool,
     ) -> Result<Vec<Entry>> {
         let mut s = self.sql.prepare_cached(&format!(
-            "SELECT uid,own,stamp,rev,state,token,data FROM msgs WHERE peer=? AND {condition}"
+            "SELECT uid,own,stamp,rev,state,token,data,rowid FROM msgs WHERE peer=? AND {condition}"
         ))?;
         let mut rows = s.query([id])?;
         let mut res = Vec::new();
@@ -610,6 +620,7 @@ impl Db {
                     crate::i18n::t("invalid_attachment_reference")
                 );
                 res.push(Entry {
+                    rowid: row.get(7)?,
                     body,
                     own,
                     stamp: row.get(2)?,
@@ -630,7 +641,23 @@ impl Db {
             .pop())
     }
     pub fn history(&self, id: &str, limit: usize, needle: &str) -> Result<Vec<Entry>> {
-        let mut rows = self.query(id, "1 ORDER BY rowid DESC", limit, needle)?;
+        self.history_before(id, None, limit, needle)
+    }
+    pub fn history_before(
+        &self,
+        id: &str,
+        before: Option<i64>,
+        limit: usize,
+        needle: &str,
+    ) -> Result<Vec<Entry>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let condition = before.map_or_else(
+            || "1 ORDER BY rowid DESC".into(),
+            |cursor| format!("rowid<{cursor} ORDER BY rowid DESC"),
+        );
+        let mut rows = self.query(id, &condition, limit, needle)?;
         rows.reverse();
         Ok(rows)
     }
@@ -638,7 +665,10 @@ impl Db {
         Ok(self
             .query(
                 id,
-                "((own=1 AND state=0) OR (own=0 AND state=1)) ORDER BY rowid",
+                // Two index probes avoid scanning the entire chat for every empty poll.
+                "rowid=(SELECT min(n) FROM (
+                 SELECT min(rowid) n FROM msgs WHERE peer=?1 AND own=1 AND state=0
+                 UNION ALL SELECT min(rowid) FROM msgs WHERE peer=?1 AND own=0 AND state=1))",
                 1,
                 "",
             )?

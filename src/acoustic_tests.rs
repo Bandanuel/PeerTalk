@@ -115,7 +115,7 @@ fn recorded_speech() {
             let mut state = 0u32;
             let mut clip = 0;
             let mut total = 0;
-            for (i, block) in bytes.chunks_exact(4 * N).enumerate() {
+            for (i, block) in bytes.as_chunks::<{ 4 * N }>().0.iter().enumerate() {
                 let mut x = std::array::from_fn(|j| {
                     f32::from_le_bytes(block[4 * j..4 * j + 4].try_into().unwrap())
                 });
@@ -175,8 +175,8 @@ fn both_directions_with_legacy_opus() {
                 let mut old_e =
                     opus_rs::OpusEncoder::new(rate, 1, opus_rs::Application::Voip).unwrap();
                 let mut old_d = opus_rs::OpusDecoder::new(rate, 1).unwrap();
-                let mut new_e = OpusEncoder::new(rate as i32, 1, Application::Voip).unwrap();
-                let mut new_d = OpusDecoder::new(rate as i32, 1).unwrap();
+                let mut new_e = OpusEncoder::new(rate, 1, Application::Voip).unwrap();
+                let mut new_d = OpusDecoder::new(rate, 1).unwrap();
                 let n = rate as usize / 50;
                 let mut b = [0u8; 512];
                 let mut y = vec![0.; n];
@@ -195,4 +195,74 @@ fn both_directions_with_legacy_opus() {
         .unwrap()
         .join()
         .unwrap()
+}
+
+#[test]
+fn duplicate_does_not_evict_pending_audio() {
+    let mut track = Track::new().unwrap();
+    for i in 0..10 {
+        track.push(i, vec![1]);
+    }
+    track.push(9, vec![2]);
+    assert_eq!(track.queue.len(), 10);
+    assert_eq!(track.queue[&0], vec![1]);
+    assert_eq!(track.queue[&9], vec![1]);
+    assert!(track.seq.is_none());
+}
+
+#[test]
+fn impaired_playout() {
+    // A virtual clock avoids counting CPU scheduling as link jitter.
+    let start = Instant::now();
+    let mut e = encoder().unwrap();
+    let mut data = vec![];
+    for i in 0..300 {
+        let x = std::array::from_fn(|j| ((i * N + j) as f32 * 0.05).sin() * 0.19);
+        data.push(compress(&mut e, &x, 1, 5).unwrap());
+    }
+    for rtt in [20u64, 50, 100, 200, 400] {
+        for (spread, loss) in [(0u64, 0u64), (20, 3), (60, 10)] {
+            let mut track = Track::new().unwrap();
+            let mut arrivals = Vec::new();
+            let mut random = 12345u64;
+            for n in 0..300u64 {
+                random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+                if (n * 37) % 100 < loss {
+                    continue;
+                }
+                let due = n * 20 + rtt / 2 + (random >> 32) % (spread + 1);
+                arrivals.push((due, n));
+            }
+            arrivals.sort();
+            let mut it = arrivals.into_iter().peekable();
+            let mut first = None;
+            let mut active = 0;
+            let mut peak = 0;
+            for tick in (0..6500u64).step_by(20) {
+                while let Some(&(t, n)) = it.peek()
+                    && t <= tick
+                {
+                    track.push_at(
+                        n as u32,
+                        data[n as usize].clone(),
+                        start + Duration::from_millis(t),
+                    );
+                    it.next();
+                }
+                peak = peak.max(track.queue.len());
+                let mut out = [0.; N];
+                track.mix(&mut out, 1.);
+                assert!(out.iter().all(|x| x.is_finite()));
+                if rms(&out) > 0.008 {
+                    first.get_or_insert(tick);
+                    active += 1;
+                }
+            }
+            println!(
+                "playout rtt={rtt} spread={spread} loss={loss} first_ms={} active={active} peak={peak}",
+                first.unwrap()
+            );
+            assert!(peak <= 10 && active > 225);
+        }
+    }
 }

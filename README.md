@@ -1,6 +1,8 @@
 <img src="ui/logo.svg" width="88" alt="PeerTalk">
 
-# PeerTalk 0.5.0-beta.3
+# PeerTalk 0.5.0-beta.4
+
+Local test candidate. [Engineering review](FULL_AUDIT.md) · [Open issues](KNOWN_ISSUES.md). Public ID discovery is still unreliable.
 
 [Русский](README.ru.md) · [Releases](https://github.com/Bandanuel/PeerTalk/releases) · [Build](BUILD-0.5.md) · [Friend request tests](FRIENDS_REPORT.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md)
 
@@ -15,12 +17,12 @@ PeerTalk is a lightweight native messenger for small groups of friends. Create a
 - Direct chats, search, replies, editing, read receipts and a local retry queue. Desktop attachments up to 32 MiB, voice notes and image previews.
 - Private groups and voice calls for up to eight people including you. Each pair of participants should approve one another. Group traffic and upload grow with the group.
 - Microphone and output selection, push to talk, gain, noise and echo controls. Experimental one-to-one camera and screen sharing. One screen presenter at a time.
-- English and Russian, separate local profiles and password-protected identity export. A backup transfers the same identity, without chat history.
+- English and Russian, separate local profiles and password-protected identity export. Choose ID only for the key, name and avatar. Desktop Full backup also transfers settings, contacts, groups, saved history, queued messages and files. Restore your own archives only. Close the original client first.
 
 | Platform | Install and requirements |
 | --- | --- |
 | Windows x64 · Beta | Windows 10/11 target. Run `PeerTalk-Setup.exe` for a per-user installation, or put `PeerTalk.exe` alone in a writable folder. Installer and portable profiles have separate locations. Windows 10 requires separate testing. |
-| Linux x86_64 · Experimental | glibc 2.35+, ALSA, X11 or Wayland, fontconfig, libxkbcommon, unlocked Secret Service with `secret-tool`, Zenity or KDialog. Install with `sudo apt install ./peertalk_0.5.0.beta.3_amd64.deb` or run `chmod +x PeerTalk-x86_64.AppImage` and `./PeerTalk-x86_64.AppImage`. Additional portal and multimedia packages are listed in [Build](BUILD-0.5.md). |
+| Linux x86_64 · Experimental | glibc 2.35+, ALSA, X11 or Wayland, fontconfig, libxkbcommon, unlocked Secret Service with `secret-tool`, Zenity or KDialog. Install with `sudo apt install ./peertalk_0.5.0.beta.4_amd64.deb` or run `chmod +x PeerTalk-x86_64.AppImage` and `./PeerTalk-x86_64.AppImage`. Additional portal and multimedia packages are listed in [Build](BUILD-0.5.md). |
 | Android ARM64 · Experimental | Android 9+ (API 28). For isolated tests only, use the test-signed APK on a spare device. Check the signing identity before an upgrade. Do not uninstall to bypass a signature mismatch. Mobile controls and media support differ from desktop. |
 
 Check origin and [signatures](SECURITY.md) before opening any package. Exit the tray app before upgrading. Preserve the entire profile folder and export an encrypted identity backup first. The installer leaves profile data on disk when removed.

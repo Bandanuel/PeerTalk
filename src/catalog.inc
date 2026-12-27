@@ -15,6 +15,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "an_active_call_with_no_other" => ("An active call with no other screen share is required.", "Нужен активный звонок без другой демонстрации."),
         "android_key_unavailable_check_that_the" => ("Android key unavailable. Check that the device is unlocked.", "Ключ Android недоступен. Проверьте разблокировку устройства."),
         "another_participant_started_sharing" => ("Another participant started sharing", "Другой участник начал показ экрана"),
+        "archive_history" => ("Full export requires saved history. You can still export just your ID.", "Для полной копии нужно сохранение истории. Можно перенести только ID."),
         "argon2id_error" => ("Argon2id error", "Ошибка Argon2id"),
         "attachment_already_deleted" => ("Attachment already deleted.", "Вложение уже удалено."),
         "attachment_is_not_ready_yet" => ("Attachment is not ready yet", "Вложение ещё не готово"),
@@ -169,6 +170,7 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "incoming_request" => ("Incoming request", "Входящий запрос"),
         "incoming_video_call" => ("Incoming video call", "Входящий видеозвонок"),
         "incompatible_relay_version" => ("Incompatible relay version", "Несовместимая версия relay"),
+        "incomplete_delivery" => (" · Not delivered to everyone", " · Доставлено не всем"),
         "input_format" => ("Input format", "Формат входа"),
         "insufficient_free_space" => ("Insufficient free space", "Недостаточно свободного места"),
         "invalid_acknowledgement" => ("Invalid acknowledgement", "Неверное подтверждение"),
@@ -194,7 +196,6 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "invalid_profile" => ("Invalid profile", "Неверный профиль"),
         "invalid_profile_format" => ("Invalid profile format.", "Неверный формат профиля."),
         "invalid_profile_reference" => ("Invalid profile reference", "Неверная ссылка профиля"),
-        "invalid_profile_size" => ("Invalid profile size.", "Неверный размер профиля."),
         "invalid_public_key_request_a_new" => ("Invalid public key. Request a new ID.", "Некорректный публичный ключ. Запросите новый ID."),
         "invalid_recipient" => ("Invalid recipient", "Неверный получатель"),
         "invalid_relay_address" => ("Invalid relay address", "Неверный адрес relay"),
@@ -494,7 +495,7 @@ macro_rules! tf {
     ("quiet" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Тихо · {}" $(, $arg)* ) } else { format!("Quiet · {}" $(, $arg)* ) } };
     ("refresh_route" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Обновить маршрут · {}" $(, $arg)* ) } else { format!("Refresh route · {}" $(, $arg)* ) } };
     ("reply_quote", $quote:expr $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Ответ · {quote}" $(, $arg)* , quote = $quote) } else { format!("Reply · {quote}" $(, $arg)* , quote = $quote) } };
-    ("rtt_ms_loss_kbps_buffer_ms" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("{} · RTT {} мс · потери {}% · {} кбит/с · буфер {} мс · эхо {} · пропуски {}" $(, $arg)* ) } else { format!("{} · RTT {} ms · loss {}% · {} kbps · buffer {} ms · echo {} · gaps {}" $(, $arg)* ) } };
+    ("rtt_ms_loss_kbps_buffer_ms" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("{} · RTT {} мс · потери {}% · {} кбит/с · буфер {} мс · джиттер {} мс · эхо {} · пропуски {}" $(, $arg)* ) } else { format!("{} · RTT {} ms · loss {}% · {} kbps · buffer {} ms · jitter {} ms · echo {} · gaps {}" $(, $arg)* ) } };
     ("s_2" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("{} с" $(, $arg)* ) } else { format!("{} s" $(, $arg)* ) } };
     ("screenshot_png" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Снимок-{}.png" $(, $arg)* ) } else { format!("Screenshot-{}.png" $(, $arg)* ) } };
     ("send_to_this_chat" $(, $arg:expr)* $(,)?) => { if $crate::i18n::ru() { format!("Передать файл «{}» в этот чат?" $(, $arg)* ) } else { format!("Send “{}” to this chat?" $(, $arg)* ) } };
