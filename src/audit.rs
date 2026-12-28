@@ -7,6 +7,20 @@ use slint::{
     platform::{Key, WindowEvent as E},
 };
 use std::io::Read;
+#[cfg(windows)]
+fn own_window(v: &crate::screen::Target) -> bool {
+    if v.monitor || v.name != "PeerTalk" {
+        return false;
+    }
+    let mut pid = 0;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+            v.handle as _,
+            &mut pid,
+        );
+    }
+    pid == std::process::id()
+}
 fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
     let u = a.window();
     let w = u.window();
@@ -93,6 +107,7 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
         "test-link" => return Ok(json!({"text":invite::link(a.core.db().id())})),
         "test-nearby" => return Ok(json!({"text":u.get_nearby_code().as_str()})),
         "test-id" => return Ok(json!({"text":u.get_my_id().as_str()})),
+        "test-network-link" => return Ok(json!({"text":a.core.route_link()?})),
         "test-invite" => return Ok(json!({"text":a.core.invite()?})),
         "clip" => return Ok(json!({"text":arboard::Clipboard::new()?.get_text()?})),
         "decorated" => {
@@ -218,27 +233,20 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
             let guard = a.talk.borrow();
             let t = guard.as_ref().context("no window")?;
             if s == "preview-own" {
-                let list = a.sources.borrow();
-                let pos = list
-                    .iter()
-                    .position(|v| {
-                        let mut pid = 0;
-                        if v.monitor || v.name != "PeerTalk" {
-                            return false;
-                        }
-                        unsafe {
-                            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
-                                v.handle as _,
-                                &mut pid,
-                            );
-                        }
-                        pid == std::process::id()
-                    })
-                    .context("QA window not found")?;
-                drop(list);
-                t.set_target(pos as i32);
-                t.set_loopback(false);
-                a.control(t, "preview", "", 0)?;
+                #[cfg(not(windows))]
+                anyhow::bail!("preview-own requires Windows Graphics Capture");
+                #[cfg(windows)]
+                {
+                    let list = a.sources.borrow();
+                    let pos = list
+                        .iter()
+                        .position(own_window)
+                        .context("QA window not found")?;
+                    drop(list);
+                    t.set_target(pos as i32);
+                    t.set_loopback(false);
+                    a.control(t, "preview", "", 0)?;
+                }
             } else if s == "volume" {
                 let id = a.core.sound.peers().keys().next().context("peer")?.clone();
                 a.control(t, s, &id, i(2) as i32)?;
@@ -275,7 +283,10 @@ fn run_action(a: &Ui, dir: &Path, cmd: &Value) -> Result<Value> {
             .system_received
             .load(std::sync::atomic::Ordering::Relaxed)
     );
-    v["capture_pid"] = json!(crate::screen::PID.load(std::sync::atomic::Ordering::Relaxed));
+    #[cfg(windows)]
+    {
+        v["capture_pid"] = json!(crate::screen::PID.load(std::sync::atomic::Ordering::Relaxed));
+    }
     v["capture_workers"] = json!(crate::screen::WORKERS.load(std::sync::atomic::Ordering::Relaxed));
     v["held_frames"] = json!(a.core.sound.latest.lock().unwrap().is_some() as u8);
     v["cards"] = json!(0);

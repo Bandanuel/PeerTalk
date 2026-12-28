@@ -1,4 +1,4 @@
-# Приватность PeerTalk · 0.5.0-beta.4
+# Приватность PeerTalk · 0.5.0-beta.5
 
 [English](PRIVACY.md) · [Как сообщить о проблеме](SECURITY.md)
 

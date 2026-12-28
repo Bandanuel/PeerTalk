@@ -535,10 +535,21 @@ impl Db {
             _ => Ok(id),
         }
     }
+    #[cfg(any(test, feature = "ui-audit"))]
     pub fn add(&mut self, s: &str) -> Result<String> {
+        self.add_with_update(s).map(|(id, _)| id)
+    }
+    pub(crate) fn add_with_update(
+        &mut self,
+        s: &str,
+    ) -> Result<(String, Option<(EndpointId, Routes, u8)>)> {
         let (key, route, via) = invite::decode(s)?;
         let id = display(key);
         ensure!(key != self.id(), crate::i18n::t("this_is_your_own_id"));
+        let update = route
+            .as_ref()
+            .filter(|_| self.status(&id).is_some_and(Status::pending))
+            .map(|r| (key, r.clone(), via));
         let mut contact = self.contacts.get(&id).cloned().unwrap_or_else(|| Contact {
             name: id[..17].into(),
             status: Status::Pending,
@@ -573,7 +584,7 @@ impl Db {
             contact.sync.route = Some(r);
         }
         self.set(&id, contact)?;
-        Ok(id)
+        Ok((id, update))
     }
     pub fn count(&self, id: &str, own: bool, state: u8) -> Result<usize> {
         Ok(self

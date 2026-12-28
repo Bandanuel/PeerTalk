@@ -12,6 +12,8 @@ export component Main inherits Window {
     in-out property <string> me;
     in-out property <image> my-pic;
     in-out property <string> my-id;
+    in property <string> invite-status;
+    in property <bool> can-invite;
     in property <string> nearby-code;
     in property <image> link-qr;
     private property <bool> advanced-id;
@@ -650,7 +652,8 @@ export component Main inherits Window {
                     if root.panel=="key" || root.advanced-id:Label{text:root.panel=="id"?root.my-id:root.peer.id;wrap:word-wrap;font-family:"Consolas";color:#57703c;}
                     Button{title:root.panel=="id"?Language.msg-copy_my_id:Language.msg-copy_contact_id;icon:@image-url("copy.svg");green:true;clicked=>{root.act(root.panel=="id"?"copy":"copy-peer");}}
                     if root.panel=="id":Button{title:Language.msg-profiles;clicked=>{root.act("profiles");}}
-                    if root.panel=="id" && root.advanced-id:Button{title:Language.msg-copy_invitation;clicked=>{root.act("invite");}}
+                    if root.panel=="id" && root.advanced-id:Label{wrap:word-wrap;font-size:14px;color:#526844;text:root.invite-status;}
+                    if root.panel=="id" && root.advanced-id:Button{enabled:root.can-invite;title:Language.msg-copy_invitation;clicked=>{root.act("invite");}}
                     if root.panel=="id" && root.advanced-id:Label{wrap:word-wrap;font-size:13px;color:#697a57;text:Language.msg-this_invitation_contains_ip_addresses_and;}
                     if root.panel=="key":Label{wrap:word-wrap;text:Language.msg-profile_name+root.remote-name;}
                     if root.panel=="key":Field{hint:Language.msg-local_name;value<=>root.alias;enter=>{root.act("verify");}}
@@ -668,7 +671,7 @@ export component Main inherits Window {
                 if root.panel=="about":VerticalLayout{spacing:11px;
                     Button{title:Language.msg-verify_update_file;clicked=>{root.act("verify-package");}}
                     Image{cross-axis-self-alignment:center;source:@image-url("logo.svg");width:75px;height:75px;}
-                    Label{wrap:word-wrap;text:"PeerTalk 0.5.0-beta.4  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
+                    Label{wrap:word-wrap;text:"PeerTalk 0.5.0-beta.5  ·  Matcha & Strawberry";font-size:18px;horizontal-alignment:center;font-weight:600;}
                     Label{text:Language.msg-messages_and_calls_use_an_encrypted;wrap:word-wrap;}
                     Label{text:Language.msg-direct_connections_reveal_your_ip_to;wrap:word-wrap;color:#68765c;}
                     Button{title:Language.msg-network_settings;clicked=>{root.act("settings");}}

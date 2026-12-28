@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.0-beta.5
+
+- Register DHT before the first lookup and feed route updates to pending connections.
+- Show network invitation readiness on desktop and Android.
+- Add [Windows and Debian measurements](FIRST_CONTACT_INVESTIGATION.md). Public ID discovery remains unreliable.
+
 ## 0.5.0-beta.4 · local test candidate
 
 - Pace full message queues and distinguish incomplete group delivery from an acknowledgement.

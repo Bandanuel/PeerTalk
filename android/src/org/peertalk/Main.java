@@ -321,10 +321,26 @@ public final class Main extends Activity {
             LinearLayout more=box(false);more.setVisibility(View.GONE);
             panel.addView(button(Strings.t("full_id_options"),()->more.setVisibility(more.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE)));
             more.addView(value);more.addView(text(Strings.t("this_invitation_contains_ip_addresses_and"),14,ink));
-            more.addView(button(Strings.t("copy_invitation"),()->{
+            TextView hint=text("",14,ink);
+            more.addView(hint);
+            View share=button(Strings.t("copy_invitation"),()->{
                 JSONObject inv=App.run("invite");
                 if(!App.failure(inv).isEmpty())say(App.failure(inv));else copy(App.value(inv,"text"));
-            }));panel.addView(more);
+            });
+            more.addView(share);panel.addView(more);
+            share.setEnabled(false);
+            Runnable refresh=new Runnable(){
+                public void run(){
+                    if(!hint.isAttachedToWindow())return;
+                    if(more.getVisibility()==View.VISIBLE){
+                        JSONObject state=App.run("invite-status");
+                        hint.setText(App.value(state,"status"));
+                        share.setEnabled(state.optBoolean("enabled"));
+                    }
+                    hint.postDelayed(this,1500);
+                }
+            };
+            more.post(refresh);
         }else panel.addView(value);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(own?Strings.t("my_id"):Strings.t("contact_id")).setView(sv)
             .setPositiveButton(own?Strings.t("copy_my_id"):Strings.t("copy_contact_id"),(d,w)->copy(full))

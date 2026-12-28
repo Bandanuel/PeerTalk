@@ -19,12 +19,20 @@ struct Attempt {
     lookup: &'static str,
     check: &'static str,
     checked: Option<(Instant, EndpointAddr)>,
+    updates: Option<tokio::sync::watch::Sender<Option<EndpointAddr>>>,
+    hinted: bool,
+    urgent: bool,
+    retry_on_failure: bool,
     attempt: u32,
 }
 #[derive(Default)]
 pub struct Routing {
+    #[cfg(test)]
+    lab: Mutex<Option<contact_lab::Clock>>,
     attempts: Mutex<HashMap<String, Attempt>>,
     addresses: Mutex<Option<Routes>>,
+    last_shared: Mutex<Option<(Routes, u8)>>,
+    started: Mutex<Option<Instant>>,
     local: Mutex<HashMap<iroh::EndpointId, EndpointAddr>>,
     services: Mutex<Vec<discovery::Service>>,
     home: Mutex<Vec<iroh::RelayUrl>>,
@@ -41,12 +49,18 @@ fn backoff(failures: u8, jitter: u8) -> Duration {
     )
 }
 impl Routing {
-    pub(super) fn set_home(&self, home: Vec<iroh::RelayUrl>) {
-        *self.home.lock().unwrap() = home;
+    pub(super) fn set_home(&self, home: Vec<iroh::RelayUrl>) -> bool {
+        let mut old = self.home.lock().unwrap();
+        if *old == home {
+            return false;
+        }
+        *old = home;
+        true
     }
     pub(super) fn invalidate(&self) {
         for a in self.attempts.lock().unwrap().values_mut() {
-            a.checked = None
+            a.checked = None;
+            a.updates = None;
         }
     }
     fn has_dht(&self) -> bool {
@@ -61,6 +75,8 @@ impl Routing {
         self.services.lock().unwrap().clear();
         self.set_home(vec![]);
         self.addresses.lock().unwrap().take();
+        self.started.lock().unwrap().take();
+        self.last_shared.lock().unwrap().take();
         *self.ready.lock().unwrap() = false;
         self.checks.lock().unwrap().clear();
         *self.bootstrap_dns.lock().unwrap() = None;
@@ -83,10 +99,15 @@ impl Routing {
         for a in self.attempts.lock().unwrap().values_mut() {
             a.due = None;
             a.fails = 0;
+            if a.urgent && a.updates.is_some() {
+                a.retry_on_failure = true;
+            }
         }
     }
     pub(super) fn success(&self, id: &str) {
         self.modify(id, |a| {
+            a.updates = None;
+            a.retry_on_failure = false;
             a.phase = "";
             a.error = "";
             a.fails = 0;
@@ -200,6 +221,34 @@ fn private(a: &SocketAddr) -> bool {
     }
 }
 impl Core {
+    pub(super) fn path_available(&self) {
+        self.available.send_replace(());
+        self.routing.reset();
+        self.dial.notify_one();
+    }
+
+    // A new signed invite, mDNS hit or manual check may race a pending QUIC
+    // handshake. Feed paths to that same connection via Iroh's lookup stream.
+    // Never abort an authenticated channel just to try a newer hint.
+    fn route_update(&self, id: &str, addr: EndpointAddr) {
+        if addr.addrs.is_empty() || self.connected(id) {
+            return;
+        }
+        let mut delivered = false;
+        self.routing.modify(id, |a| {
+            a.due = None;
+            a.fails = 0;
+            a.retry_on_failure = true;
+            if let Some(tx) = &a.updates {
+                delivered = tx.receiver_count() > 0;
+                tx.send_replace(Some(addr));
+            }
+        });
+        if delivered {
+            self.trace(id, "ROUTE_UPDATE_QUEUED");
+        }
+        self.dial.notify_one();
+    }
     /// Store fixed event names only. No transport errors, route strings, ports or payloads.
     pub(super) fn trace(&self, id: &str, event: &'static str) {
         self.trace_code(id, event);
@@ -210,6 +259,10 @@ impl Core {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
             return;
+        }
+        #[cfg(test)]
+        if let Some(lab) = self.routing.lab.lock().unwrap().as_mut() {
+            lab.record(event);
         }
         let mut events = self.routing.events.lock().unwrap();
         if events.len() >= 128 {
@@ -323,9 +376,29 @@ impl Core {
                 crate::i18n::t("request_nearby_new")
             )
         }
-        let id = self.db().add(&target)?;
+        let (id, update) = self.db().add_with_update(&target)?;
+        let update = update.map(|(pk, h, via)| {
+            let mut addr = EndpointAddr::new(pk);
+            for ip in h
+                .udp
+                .into_iter()
+                .filter(|a| !self.mode.lan_only || private(a))
+            {
+                addr = addr.with_ip_addr(ip);
+            }
+            if !self.mode.lan_only
+                && !self.mode.direct_only
+                && self.mode.relay.is_empty()
+                && let Some(url) = invite::relay(via)
+            {
+                addr = addr.with_relay_url(url);
+            }
+            addr
+        });
         self.trace(&id, "CONTACT_SAVED");
-        if self.waiting.lock().unwrap().contains_key(&id)
+        if let Some(addr) = update.filter(|v| !v.addrs.is_empty()) {
+            self.route_update(&id, addr);
+        } else if self.waiting.lock().unwrap().contains_key(&id)
             && self.db().status(&id) == Some(Status::Accepting)
         {
             self.wake(&id);
@@ -349,15 +422,13 @@ impl Core {
         self.routing.expedite(id);
         self.dial.notify_one();
     }
-    pub fn route_link(&self) -> Result<String> {
-        let mut hints = self
-            .routing
-            .addresses
-            .lock()
-            .unwrap()
-            .clone()
-            .context(crate::i18n::t("network_still_starting"))?;
-        hints.until = chrono::Utc::now().timestamp() + 3600;
+    fn invitation_data(&self) -> Option<(Routes, u8)> {
+        let addresses = self.routing.addresses.lock().unwrap();
+        let mut hints = addresses.clone()?;
+        if self.mode.lan_only {
+            hints.udp.retain(private);
+            hints.tcp.retain(private);
+        }
         let via = if self.mode.direct_only || self.mode.lan_only || !self.mode.relay.is_empty() {
             0
         } else {
@@ -370,7 +441,62 @@ impl Core {
                 .find(|i| *i != 0)
                 .unwrap_or_default()
         };
-        invite::route_link(&self.db().keys.secret, &hints, via)
+        (via != 0 || !hints.udp.is_empty() || !hints.tcp.is_empty()).then_some((hints, via))
+    }
+    pub fn invite_status(&self) -> (&'static str, bool) {
+        let Some(data) = self.invitation_data() else {
+            return (
+                if self.routing.started.lock().unwrap().is_some() {
+                    crate::i18n::t("invite_no_address")
+                } else {
+                    crate::i18n::t("network_still_starting")
+                },
+                false,
+            );
+        };
+        let status = if self
+            .routing
+            .last_shared
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|last| *last != data)
+        {
+            crate::i18n::t("invite_changed")
+        } else if self.mode.lan_only {
+            crate::i18n::t("invite_lan")
+        } else if data.1 != 0 {
+            crate::i18n::t("invite_relay")
+        } else if data.0.udp.iter().chain(&data.0.tcp).any(publishable) {
+            crate::i18n::t("invite_external")
+        } else if !self.mode.direct_only
+            && self
+                .routing
+                .started
+                .lock()
+                .unwrap()
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+        {
+            crate::i18n::t("invite_discovering")
+        } else {
+            crate::i18n::t("invite_private")
+        };
+        (status, true)
+    }
+    #[cfg(any(test, feature = "ui-audit", target_os = "android"))]
+    pub fn route_link(&self) -> Result<String> {
+        self.share_invitation(|value| Ok(value.to_owned()))
+    }
+    pub fn share_invitation<T>(&self, deliver: impl FnOnce(&str) -> Result<T>) -> Result<T> {
+        let (mut hints, via) = self
+            .invitation_data()
+            .context(crate::i18n::t("invite_no_address"))?;
+        hints.until = chrono::Utc::now().timestamp() + 3600;
+        let signed = invite::route_link(&self.db().keys.secret, &hints, via)?;
+        let result = deliver(&signed)?;
+        hints.until = 0;
+        *self.routing.last_shared.lock().unwrap() = Some((hints, via));
+        Ok(result)
     }
     #[allow(dead_code)] // older CLI interop
     pub fn invite(&self) -> Result<String> {
@@ -698,7 +824,7 @@ async fn watch_local(c: &Shared, e: &Endpoint) -> Result<()> {
                         {
                             continue;
                         }
-                        local.insert(key, addr);
+                        local.insert(key, addr.clone());
                     }
                     let id = display(key);
                     if c.db().status(&id).is_some_and(Status::consent)
@@ -706,7 +832,7 @@ async fn watch_local(c: &Shared, e: &Endpoint) -> Result<()> {
                         && !c.connected(&id)
                     {
                         c.trace(&id, "MDNS_MATCH");
-                        c.retry_contact(&id);
+                        c.route_update(&id, addr);
                     }
                     c.changed();
                 }
@@ -729,16 +855,20 @@ async fn watch_local(c: &Shared, e: &Endpoint) -> Result<()> {
     Ok(())
 }
 pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) -> Result<()> {
+    *c.routing.started.lock().unwrap() = Some(Instant::now());
     discovery::install(c, e)?;
     *c.routing.ready.lock().unwrap() = true;
     *c.routing.bootstrap.lock().unwrap() = crate::i18n::t("no_data");
     *c.routing.probe.lock().unwrap() = crate::i18n::t("no_data");
     if c.mode.lan && !forced && watch_local(c, e).await.is_err() {
         c.trace("", "MDNS_UNAVAILABLE")
+    } else if c.mode.lan && !forced {
+        c.trace("", "MDNS_LISTENING")
     }
     let ports = if forced {
         vec![]
     } else {
+        c.trace("", "TCP_LISTENER_START");
         let ports = tcp::listen(c, e).await.unwrap_or_default();
         c.trace(
             "",
@@ -751,26 +881,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) -> Result<()> 
         ports
     };
     if c.mode.dht && !c.mode.lan_only {
-        let core = c.clone();
-        let ep = e.clone();
-        tokio::spawn(async move {
-            let b = DhtAddressLookup::builder()
-                .secret_key(ep.secret_key().clone())
-                .addr_filter(discovery::dht_filter(&core.mode));
-            if let Ok(Ok(service)) = tokio::task::spawn_blocking(move || b.build()).await {
-                if ep.is_closed() {
-                    return;
-                }
-                if discovery::attach_dht(&core, &ep, service).is_ok() {
-                    core.trace("", "DHT_PUBLISHER_ATTACHED");
-                    core.routing.reset();
-                    core.dial.notify_one();
-                }
-            } else {
-                core.trace("", "DHT_INIT_FAILED");
-                core.log("DHT_UNAVAILABLE");
-            }
-        });
+        discovery::start_dht(c, e)?;
     }
     let e = e.clone();
     let c = c.clone();
@@ -877,7 +988,19 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) -> Result<()> 
                     },
                 );
             }
-            *c.routing.addresses.lock().unwrap() = Some(Routes { udp, tcp, until: 0 });
+            let hints = Routes { udp, tcp, until: 0 };
+            let old = c.routing.addresses.lock().unwrap().replace(hints.clone());
+            if old.as_ref() != Some(&hints) {
+                c.trace(
+                    "",
+                    if hints.udp.iter().any(publishable) {
+                        "EXTERNAL_UDP_CANDIDATE"
+                    } else {
+                        "ADDRESS_SET_CHANGED"
+                    },
+                );
+                c.changed();
+            }
             let resumed = previous
                 .elapsed()
                 .is_ok_and(|t| t > Duration::from_secs(40));
@@ -896,8 +1019,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) -> Result<()> 
                 c.refresh_routes();
             } else if prev.ip_addrs().ne(now.ip_addrs()) {
                 c.trace("", "NETWORK_PATH_ADDED");
-                c.routing.reset();
-                c.dial.notify_one();
+                c.path_available();
             }
             prev = now;
             previous = SystemTime::now();
@@ -1104,6 +1226,8 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
             let mut failures = 0;
             c.routing.modify(&id, |a| {
                 a.attempt = a.attempt.saturating_add(1);
+                a.urgent = urgent;
+                a.retry_on_failure = false;
                 c.trace_code(&id, &format!("ATTEMPT_{}", a.attempt));
                 failures = a.fails;
                 checked = a
@@ -1171,6 +1295,11 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
             }
             let c = c.clone();
             let e = e.clone();
+            let (tx, mut replacements) = tokio::sync::watch::channel(None);
+            c.routing.modify(&id, |a| {
+                a.hinted = !target.addrs.is_empty();
+                a.updates = Some(tx);
+            });
             tokio::spawn(async move {
                 c.changed();
                 let direct = c.mode.direct_only || c.mode.lan_only;
@@ -1200,7 +1329,11 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     if skip_cache {
                         // Iroh may reuse a cached path even for a bare EndpointId.
                         // Query providers directly; don't claim eviction inside Iroh.
-                        let Some(fresh) = discovery::fresh(&c, &id, pk).await else {
+                        let answer = tokio::select! {
+                            answer = discovery::fresh(&c, &id, pk) => answer,
+                            Some(()) = async {replacements.changed().await.ok()} => replacements.borrow_and_update().clone(),
+                        };
+                        let Some(fresh) = answer else {
                             no_address.store(true, std::sync::atomic::Ordering::Relaxed);
                             c.trace(&id, "FRESH_NO_ADDRESS");
                             return Err(anyhow!(crate::i18n::t("lookup_unconfirmed")));
@@ -1220,7 +1353,21 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         ALPN.to_vec(),
                         LEGACY.to_vec(),
                     ]);
-                    let pending = match e.connect_with_opts(target, LIVE, options).await {
+                    // A bare-ID lookup may still be awaiting DNS when mDNS or
+                    // a signed invitation supplies the address. No handshake
+                    // has started in that case and TCP is independent.
+                    let setup = tokio::select! {
+                        biased;
+                        result=e.connect_with_opts(target.clone(), LIVE, options.clone())=>result,
+                        Some(())=async {replacements.changed().await.ok()}, if target.addrs.is_empty()=>{
+                            if let Some(addr)=replacements.borrow_and_update().clone().filter(|a| a.id==pk) {
+                                target=addr;
+                                c.trace(&id,"ROUTE_DURING_LOOKUP");
+                            }
+                            e.connect_with_opts(target.clone(), LIVE, options.clone()).await
+                        }
+                    };
+                    let pending = match setup {
                         Ok(pending) => pending,
                         Err(error) => {
                             c.trace(
@@ -1244,7 +1391,43 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                             .modify(&id, |a| a.phase = crate::i18n::t("request_connect"));
                         c.changed()
                     }
-                    let link = pending.await.inspect_err(|err| {
+                    // Iroh learns new paths from Updates immediately, but the
+                    // original QUIC Initial may already be in exponential PTO.
+                    // Only re-arm an unauthenticated dial once, after a genuinely
+                    // new path and a grace period. Never interrupt TLS or a proposal.
+                    let replace = async {
+                        let mut rx = replacements;
+                        while rx.changed().await.is_ok() {
+                            let Some(addr) = rx.borrow_and_update().clone() else {
+                                continue;
+                            };
+                            if addr.id != pk || addr.addrs.is_subset(&target.addrs) {
+                                continue;
+                            }
+                            // A newly discovered relay may itself need seconds
+                            // to establish its session. Keep that handshake.
+                            if addr.relay_urls().next().is_some()
+                                || target.relay_urls().next().is_some()
+                            {
+                                continue;
+                            }
+                            sleep(Duration::from_millis(350)).await;
+                            return addr;
+                        }
+                        std::future::pending().await
+                    };
+                    let mut pending = Box::pin(pending);
+                    let outcome = tokio::select! {
+                        biased;
+                        result=&mut pending=>result,
+                        addr=replace=>{
+                            drop(pending);
+                            c.trace(&id,"QUIC_NEW_PATH");
+                            target.addrs.extend(addr.addrs);
+                            e.connect_with_opts(target,LIVE,options).await?.await
+                        }
+                    };
+                    let link = outcome.inspect_err(|err| {
                         use iroh::endpoint::ConnectingError;
                         c.trace(
                             &id,
@@ -1413,6 +1596,12 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                         },
                     );
                 }
+                c.routing.modify(&id, |a| {
+                    a.updates = None;
+                    if a.retry_on_failure && !ok && !cancelled {
+                        a.due = None;
+                    }
+                });
                 c.connecting
                     .lock()
                     .unwrap()
@@ -1425,8 +1614,56 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
     }
 }
 #[cfg(test)]
+#[path = "contact_lab.rs"]
+mod contact_lab;
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_requires_signature_preserves_operation_and_expires_on_network_change() -> Result<()>
+    {
+        let dir = std::env::temp_dir().join(format!("pt-refresh-{}", uid()));
+        let mut db = Db::load(&dir)?;
+        db.profile.direct_only = true;
+        db.profile.lan = false;
+        let c = Core::new(db, |_| {});
+        let key = iroh::SecretKey::from_bytes(&random());
+        let id = c.request(&invite::link(key.public()), "")?;
+        let op = c.db().contacts[&id].sync.op.clone();
+        assert!(!c.invite_status().1 && c.route_link().is_err());
+        let mut h = Routes {
+            udp: vec!["192.168.1.2:4100".parse()?],
+            tcp: vec![],
+            until: 0,
+        };
+        *c.routing.addresses.lock().unwrap() = Some(h.clone());
+        let my_ticket = c.route_link()?;
+        assert_eq!(invite::decode(&my_ticket)?.0, c.db().id());
+        assert_eq!(c.invite_status(), (crate::i18n::t("invite_private"), true));
+        h.udp[0].set_port(4200);
+        *c.routing.addresses.lock().unwrap() = Some(h.clone());
+        assert_eq!(c.invite_status().0, crate::i18n::t("invite_changed"));
+        h.until = chrono::Utc::now().timestamp() + 300;
+        let valid = invite::route_link(&key, &h, 1)?;
+        let mut bad = valid.as_bytes().to_vec();
+        let i = bad.len() - 5;
+        bad[i] = if bad[i] == b'A' { b'B' } else { b'A' };
+        assert!(c.request(std::str::from_utf8(&bad)?, "").is_err());
+        assert!(c.db().contacts[&id].sync.route.is_none());
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        c.routing.modify(&id, |a| a.updates = Some(tx));
+        assert_eq!(c.request(&valid, "")?, id);
+        assert_eq!(c.db().contacts[&id].sync.op, op);
+        assert_eq!(c.db().contacts.len(), 1);
+        let updated = rx.borrow().clone().unwrap();
+        assert_eq!(updated.ip_addrs().next(), h.udp.first());
+        assert!(updated.relay_urls().next().is_none());
+        c.refresh_routes();
+        assert!(rx.has_changed().is_err());
+        drop(c);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn tcp_hints_require_local_ip() {
         assert!(local_candidate(&"127.0.0.1:12345".parse().unwrap()));

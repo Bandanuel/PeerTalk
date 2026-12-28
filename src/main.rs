@@ -1200,7 +1200,8 @@ impl Ui {
                 }
             }
             "invite" => {
-                copy(&c.route_link()?)?;
+                c.share_invitation(copy)?;
+                u.set_invite_status(c.invite_status().0.into());
                 note(&u, crate::i18n::t("invitation_copied_valid_for_one_hour"));
             }
             "check" => {
@@ -1427,6 +1428,9 @@ impl Ui {
                 self.refresh()?;
             }
             "id" => {
+                let (state, enabled) = c.invite_status();
+                u.set_invite_status(state.into());
+                u.set_can_invite(enabled);
                 u.set_fingerprint(fingerprint(c.db().id()).into());
                 self.panel("id", crate::i18n::t("my_id"))
             }
@@ -1987,6 +1991,11 @@ fn run() -> Result<()> {
         let id = a.id();
         if u.get_panel() == "diagnostic" {
             u.set_diagnostic(a.core.diagnostics(&id).into());
+        }
+        if u.get_panel() == "id" {
+            let (state, enabled) = a.core.invite_status();
+            u.set_invite_status(state.into());
+            u.set_can_invite(enabled);
         }
         if a.core.connected(&id) && u.get_network().as_str() != a.core.route(&id) {
             a.report(a.refresh());

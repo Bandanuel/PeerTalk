@@ -79,6 +79,8 @@ pub struct Core {
     connecting: Mutex<HashMap<String, Arc<Notify>>>,
     waiting: Mutex<HashMap<String, Arc<Notify>>>,
     generation: tokio::sync::watch::Sender<()>,
+    // A new usable path is not a destructive interface change.
+    available: tokio::sync::watch::Sender<()>,
     pub presence: Notify,
     pub sound: Audio,
     pub emit: Box<dyn Fn(Event) + Send + Sync>,
@@ -106,6 +108,7 @@ impl Core {
             connecting: Default::default(),
             waiting: Default::default(),
             generation: tokio::sync::watch::channel(()).0,
+            available: tokio::sync::watch::channel(()).0,
             sound: Audio::default(),
             routes: Default::default(),
             network: Mutex::new(crate::i18n::t("starting_network").into()),
@@ -332,6 +335,7 @@ pub async fn start(core: Shared) -> Result<Endpoint> {
     start_with(core, false).await
 }
 pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
+    core.trace("", "ENDPOINT_START");
     let (b, local) = {
         let db = core.db();
         (builder(&db)?, db.profile.lan_only)
@@ -346,6 +350,7 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
         b
     };
     // Reuse a stable port for cached routes, fall back if the port is busy.
+    core.trace("", "BIND_START");
     let ep = if force_relay {
         b.bind().await
     } else {
@@ -367,6 +372,7 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
         }
     }
     .map_err(|_| anyhow!(crate::i18n::t("cannot_open_network_port")))?;
+    core.trace("", "ENDPOINT_BOUND");
     routes::watch(&core, &ep, force_relay).await?;
     if local {
         core.state(crate::i18n::t("local_network"))
@@ -398,7 +404,7 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
             let mut last_reset = None::<Instant>;
             loop {
                 let now = states.iter().any(|s| s.is_connected());
-                c.routing.set_home(
+                let home_changed = c.routing.set_home(
                     states
                         .iter()
                         .filter(|s| s.is_connected())
@@ -410,13 +416,15 @@ pub async fn start_with(core: Shared, force_relay: bool) -> Result<Endpoint> {
                     probe = since;
                     rechecks = 0;
                 }
-                if now
+                if now && home_changed && connected {
+                    c.trace("", "RELAY_CHANGED");
+                    c.path_available();
+                } else if now
                     && !connected
                     && last_reset.is_none_or(|v| v.elapsed() >= Duration::from_secs(15))
                 {
                     last_reset = Some(Instant::now());
-                    c.routing.reset();
-                    c.dial.notify_one();
+                    c.path_available();
                 }
                 if now != connected {
                     c.trace(

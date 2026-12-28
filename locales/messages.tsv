@@ -174,8 +174,15 @@ import	Import	Импортировать
 your_id	Your ID	Ваш идентификатор
 copy_contact_id	Copy contact ID	Скопировать ID контакта
 profiles	Profiles	Профили
-copy_invitation	Copy invitation	Скопировать приглашение
-this_invitation_contains_ip_addresses_and	This invitation contains IP addresses and ports. Valid for 1 hour. Send it only to your contact.	Приглашение содержит IP-адреса и порты. Действует 1 час. Передавайте его только собеседнику.
+copy_invitation	Copy signed network invitation	Скопировать сетевое приглашение
+this_invitation_contains_ip_addresses_and	Signed invitation, valid for 1 hour. It may contain IP addresses and ports. Share privately.	Подписанное приглашение действует 1 час и может содержать IP-адреса и порты. Передавайте только лично.
+invite_no_address	Waiting for a route. You can copy the ID link now.	Маршрута пока нет. Ссылку с ID уже можно скопировать.
+invite_discovering	Local addresses only. Looking for an internet route. Copy again when the route changes.	Пока есть только локальные адреса. Ищем путь через интернет. После обновления скопируйте приглашение ещё раз.
+invite_private	No external route yet. Try this invitation on the same LAN or refresh it later.	Внешнего маршрута пока нет. Попробуйте в одной локальной сети или обновите приглашение позже.
+invite_external	External address found. Reachability from your contact is unverified.	Есть внешний адрес. Доступность со стороны собеседника ещё не проверена.
+invite_relay	Relay connected. A connection to your contact is still unverified.	Ретранслятор подключён. Связь с собеседником ещё не проверена.
+invite_changed	Routes changed. Copy a new invitation. Your contact can paste it to update the existing request.	Маршрут изменился. Скопируйте новое приглашение. Собеседник может вставить его для обновления заявки.
+invite_lan	Local network only. Your contact must be on the same LAN.	Только локальная сеть. Собеседник должен быть в той же сети.
 profile_name	Profile name · 	Имя в профиле · 
 local_name	Local name	Локальное имя
 key_fingerprint	Key fingerprint	Отпечаток ключа
@@ -763,7 +770,7 @@ nearby_missing	No match yet. Check that both devices use the same Wi-Fi or paste
 nearby_ambiguous	Several matches. Ask for the full ID instead.	Несколько совпадений. Попросите полный ID.
 nearby_title	Nearby code · same network only	Код для устройств в одной сети
 nearby_copy	Copy nearby code	Скопировать код для общей сети
-copy_link	Copy friend link	Скопировать ссылку для друга
+copy_link	Copy ID link	Скопировать ссылку с ID
 link_info	Share this link or QR privately. Paste it in Add a friend. It contains your public ID without IP addresses.	Передайте ссылку или QR лично. Вставьте ссылку в «Добавить друга». Она содержит публичный ID без IP-адресов.
 full_id_options	Full ID and network invitation	Полный ID и сетевое приглашение
 friend_input	Friend link, nearby code or full ID	Ссылка, код в общей сети или полный ID

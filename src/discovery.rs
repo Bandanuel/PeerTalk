@@ -33,7 +33,7 @@ pub(super) struct Service {
     resolver: Arc<dyn AddressLookup>,
     publisher: Option<Arc<dyn AddressLookup>>,
     filter: AddrFilter,
-    last: Arc<Mutex<Option<EndpointData>>>,
+    last: Arc<Mutex<Option<Arc<EndpointData>>>>,
 }
 
 pub(super) fn defaults(p: &Profile) -> bool {
@@ -79,6 +79,7 @@ fn attach(
 
 pub(super) fn install(c: &Shared, e: &Endpoint) -> Result<()> {
     c.routing.services.lock().unwrap().clear();
+    e.address_lookup()?.add(Updates(Arc::downgrade(c)));
     if c.mode.lan_only {
         c.trace("", "LOOKUP_LAN_ONLY");
         return Ok(());
@@ -128,16 +129,75 @@ pub(super) fn install(c: &Shared, e: &Endpoint) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn attach_dht(c: &Shared, e: &Endpoint, dht: DhtAddressLookup) -> Result<()> {
-    let service = Arc::new(dht);
+// Iroh takes a snapshot of the resolvers at the start of each lookup.
+// Register before the scheduler starts, without blocking the endpoint on
+// bootstrap. Keep only the latest filtered publication during construction.
+type Lookup = Arc<dyn AddressLookup>;
+#[derive(Debug)]
+struct Opening {
+    ready: tokio::sync::watch::Receiver<Option<Lookup>>,
+    queued: Mutex<Option<EndpointData>>,
+}
+impl AddressLookup for Opening {
+    fn publish(&self, data: &EndpointData) {
+        let mut queued = self.queued.lock().unwrap();
+        if let Some(service) = self.ready.borrow().as_ref() {
+            service.publish(data);
+        } else {
+            *queued = Some(data.clone());
+        }
+    }
+    fn resolve(&self, pk: EndpointId) -> Option<BoxStream<'static, Result<Item, lookup::Error>>> {
+        let mut ready = self.ready.clone();
+        Some(
+            stream::once(async move {
+                let service = ready.wait_for(Option::is_some).await.ok()?.clone()?;
+                service.resolve(pk)?.next().await
+            })
+            .filter_map(std::future::ready)
+            .boxed(),
+        )
+    }
+}
+pub(super) fn start_dht(c: &Shared, e: &Endpoint) -> Result<()> {
+    let (tx, ready) = tokio::sync::watch::channel(None);
+    let service = Arc::new(Opening {
+        ready,
+        queued: Mutex::new(None),
+    });
     attach(
         c,
         e,
         Source::Dht,
         service.clone(),
-        Some(service),
+        Some(service.clone()),
         dht_filter(&c.mode),
-    )
+    )?;
+    let core = c.clone();
+    let ep = e.clone();
+    core.trace("", "DHT_INIT_START");
+    tokio::spawn(async move {
+        let b = DhtAddressLookup::builder()
+            .secret_key(ep.secret_key().clone())
+            .addr_filter(dht_filter(&core.mode));
+        if let Ok(Ok(dht)) = tokio::task::spawn_blocking(move || b.build()).await {
+            if ep.is_closed() {
+                return;
+            }
+            let dht: Lookup = Arc::new(dht);
+            let mut queued = service.queued.lock().unwrap();
+            tx.send_replace(Some(dht.clone()));
+            core.trace("", "DHT_PUBLISHER_ATTACHED");
+            if let Some(data) = queued.take() {
+                dht.publish(&data);
+                core.trace("", "DHT_QUEUED_SUBMITTED");
+            }
+        } else {
+            core.trace("", "DHT_INIT_FAILED");
+            core.log("DHT_UNAVAILABLE");
+        }
+    });
+    Ok(())
 }
 
 fn outcome(err: &lookup::Error) -> &'static str {
@@ -188,7 +248,7 @@ impl Service {
         self.last
             .lock()
             .unwrap()
-            .as_ref()
+            .as_deref()
             .is_some_and(EndpointData::has_addrs)
     }
     fn event(&self, id: &str, scope: &'static str, code: &'static str) {
@@ -205,7 +265,11 @@ impl Service {
         id: &str,
         scope: &'static str,
     ) -> Option<Result<Item, lookup::Error>> {
-        let mut stream = self.resolver.resolve(pk)?;
+        self.event(id, scope, "START");
+        let Some(mut stream) = self.resolver.resolve(pk) else {
+            self.event(id, scope, "UNAVAILABLE");
+            return None;
+        };
         let seconds = if self.source == Source::Dht { 10 } else { 7 };
         let answer = timeout(Duration::from_secs(seconds), stream.next()).await;
         let result = match answer {
@@ -265,46 +329,203 @@ impl Service {
         )))
     }
 }
+/// Data supplied while a dial with stale hints is already in flight. Keeping
+/// this stream open for bare IDs would mask a genuine NoAddress.
+#[derive(Debug)]
+struct Updates(Weak<Core>);
+impl AddressLookup for Updates {
+    fn resolve(&self, pk: EndpointId) -> Option<BoxStream<'static, Result<Item, lookup::Error>>> {
+        let weak = self.0.clone();
+        let id = display(pk);
+        let core = weak.upgrade()?;
+        let rx = core
+            .routing
+            .attempts
+            .lock()
+            .unwrap()
+            .get(&id)
+            .filter(|a| a.hinted)?
+            .updates
+            .as_ref()?
+            .subscribe();
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        Some(
+            stream::unfold((rx, weak, true), move |(mut rx, weak, first)| async move {
+                if (!first || rx.borrow().is_none())
+                    && !matches!(
+                        tokio::time::timeout_at(until, rx.changed()).await,
+                        Ok(Ok(()))
+                    )
+                {
+                    return None;
+                }
+                let addr = rx.borrow_and_update().clone()?;
+                if addr.id != pk || addr.addrs.is_empty() {
+                    return None;
+                }
+                let mut data = EndpointData::default();
+                data.add_addrs(addr.addrs);
+                let item = Item::new(
+                    lookup::EndpointInfo::from_parts(pk, data),
+                    "peertalk-update",
+                    None,
+                );
+                weak.upgrade()?.trace(&display(pk), "ROUTE_UPDATE_APPLIED");
+                Some((Ok(item), (rx, weak, false)))
+            })
+            .boxed(),
+        )
+    }
+}
+
 impl AddressLookup for Service {
     fn publish(&self, data: &EndpointData) {
         let Some(publisher) = &self.publisher else {
             return;
         };
         let data = data.apply_filter(&self.filter);
-        // Publishing an empty key at startup can replace a still-useful
-        // cached record. Withdraw a route we actually submitted, not an
-        // uninitialised one. Repeated identical changes would also keep
-        // cancelling Mainline's debounced publication.
+        // A transient empty address set must not replace a usable relay
+        // record. Remember the gap so recovery with the same data is seen.
         let mut last = self.last.lock().unwrap();
-        if last.as_ref() == Some(data.as_ref()) {
+        if last.as_deref() == Some(data.as_ref()) {
             return;
         }
-        let first = last.is_none();
-        *last = Some(data.clone().into_owned());
-        if !data.has_addrs() && (first || self.source == Source::Dht) {
+        let data = Arc::new(data.into_owned());
+        let prior = last.replace(data.clone());
+        if !data.has_addrs() {
             self.event("", "PUB_", "NO_ROUTE_SKIPPED");
+            // Pkarr periodically republishes its last value even while offline.
+            // After two default TTLs, withdraw it if this very gap persists.
+            // Mainline ignores empty records. Never start a publisher on an
+            // empty profile or keep an endpoint alive just for the timer.
+            if self.source != Source::Dht
+                && prior.is_some_and(|p| p.has_addrs())
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                let state = Arc::downgrade(&self.last);
+                let sink = Arc::downgrade(publisher);
+                let core = self.core.clone();
+                let source = self.source;
+                let gap = Arc::downgrade(&data);
+                runtime.spawn(async move {
+                    sleep(Duration::from_secs(60)).await;
+                    if let (Some(state), Some(sink)) = (state.upgrade(), sink.upgrade())
+                        && withdraw_if_current(&state, &gap, sink.as_ref())
+                        && let Some(c) = core.upgrade()
+                    {
+                        c.trace_code("", &format!("PUB_{}_WITHDRAW_SUBMITTED", source.name()));
+                    }
+                });
+            }
             return;
         }
         let code = if data.relay_urls().next().is_some() {
             "RELAY_SUBMITTED"
-        } else if data.ip_addrs().next().is_some() {
-            "IP_SUBMITTED"
         } else {
-            "WITHDRAW_SUBMITTED"
+            "IP_SUBMITTED"
         };
         self.event("", "PUB_", code);
         publisher.publish(&data);
     }
     fn resolve(&self, pk: EndpointId) -> Option<BoxStream<'static, Result<Item, lookup::Error>>> {
         let service = self.clone();
+        let core = self.core.upgrade()?;
+        let mut available = core.available.subscribe();
+        let generation = core.generation.subscribe();
+        let id = display(pk);
+        let active = core
+            .routing
+            .attempts
+            .lock()
+            .unwrap()
+            .get(&id)
+            .filter(|a| a.urgent && a.attempt <= 3)
+            .map(|a| a.hinted);
+        drop(core);
         Some(
-            stream::once(async move { service.one(pk, &display(pk), "").await })
-                .filter_map(std::future::ready)
-                .boxed(),
+            stream::once(async move {
+                let initial = service.one(pk, &id, "").await;
+                if generation.has_changed().unwrap_or(true) {
+                    return None;
+                }
+                let Some(hinted) = active else {
+                    return initial;
+                };
+                if matches!(initial, Some(Ok(_))) {
+                    return initial;
+                }
+                // Subscribe before the first request so a notification arriving
+                // during DNS/DHT I/O is not lost. Recheck only on path progress.
+                // A bare ID must still be able to return NoAddress immediately.
+                if !hinted && !available.has_changed().unwrap_or(false) {
+                    return initial;
+                }
+                let until = tokio::time::Instant::now() + Duration::from_secs(12);
+                let mut answer = initial;
+                for pass in 0..2 {
+                    if !matches!(
+                        tokio::time::timeout_at(until, available.changed()).await,
+                        Ok(Ok(()))
+                    ) {
+                        break;
+                    }
+                    let core = service.core.upgrade()?;
+                    if generation.has_changed().unwrap_or(true)
+                        || core.connected(&id)
+                        || !core.connecting.lock().unwrap().contains_key(&id)
+                        || core.db().status(&id) != Some(Status::Pending)
+                    {
+                        return None;
+                    }
+                    let relay = !core.routing.home.lock().unwrap().is_empty();
+                    if pass == 1 && !relay {
+                        break;
+                    }
+                    drop(core);
+                    answer = service.one(pk, &id, "UPDATE_").await.or(answer);
+                    if generation.has_changed().unwrap_or(true) {
+                        return None;
+                    }
+                    // An external UDP address can appear before either relay is
+                    // online. Allow one later relay event within the same window.
+                    if !hinted || relay || matches!(answer, Some(Ok(_))) {
+                        break;
+                    }
+                }
+                answer
+            })
+            .filter_map(std::future::ready)
+            .boxed(),
         )
     }
 }
 
+fn withdraw_if_current(
+    state: &Mutex<Option<Arc<EndpointData>>>,
+    gap: &Weak<EndpointData>,
+    sink: &dyn AddressLookup,
+) -> bool {
+    let last = state.lock().unwrap();
+    if let Some(current) = last.as_ref()
+        && !current.has_addrs()
+        && Weak::ptr_eq(gap, &Arc::downgrade(current))
+    {
+        sink.publish(current);
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+pub(super) async fn readback(c: &Shared, id: &str, pk: EndpointId) {
+    let services = c.routing.services.lock().unwrap().clone();
+    let mut jobs = stream::FuturesUnordered::new();
+    for service in &services {
+        jobs.push(service.one(pk, id, "READBACK_"));
+    }
+    while jobs.next().await.is_some() {}
+    c.trace(id, "READBACK_DONE");
+}
 pub(super) async fn fresh(c: &Shared, id: &str, pk: EndpointId) -> Option<EndpointAddr> {
     let services = c.routing.services.lock().unwrap().clone();
     let mut jobs = stream::FuturesUnordered::new();
@@ -354,10 +575,7 @@ pub(super) async fn probe(c: &Shared, e: &Endpoint, id: &str, pk: EndpointId) {
         if valid && !c.connected(id) {
             c.routing
                 .modify(id, |a| a.checked = Some((Instant::now(), found.clone())));
-            if !c.connecting.lock().unwrap().contains_key(id) {
-                c.routing.expedite(id);
-                c.dial.notify_one();
-            }
+            c.route_update(id, found.clone());
         }
     }
     let any = !found.addrs.is_empty() || c.routing.local.lock().unwrap().contains_key(&pk);
@@ -383,6 +601,114 @@ mod tests {
     use super::*;
     fn key() -> EndpointId {
         iroh::SecretKey::from_bytes(&random()).public()
+    }
+    #[derive(Debug, Default)]
+    struct Changing(Mutex<Option<EndpointData>>);
+    impl AddressLookup for Changing {
+        fn resolve(
+            &self,
+            pk: EndpointId,
+        ) -> Option<BoxStream<'static, Result<Item, lookup::Error>>> {
+            let data = self.0.lock().unwrap().clone().unwrap_or_default();
+            Some(
+                stream::once(async move {
+                    Ok(Item::new(
+                        lookup::EndpointInfo::from_parts(pk, data),
+                        "fixture",
+                        None,
+                    ))
+                })
+                .boxed(),
+            )
+        }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn late_record_reaches_existing_dial() -> Result<()> {
+        // No public service and no mDNS. The only initial UDP destination is
+        // a silent socket we own. The same signed ID becomes reachable later.
+        let root = std::env::temp_dir().join(format!("pt-late-{}", uid()));
+        let make = |tag: &str| -> Result<Shared> {
+            let mut db = Db::load(&root.join(tag))?;
+            db.profile.direct_only = true;
+            db.profile.lan = false;
+            db.profile.dht = false;
+            db.profile.discovery = "https://127.0.0.1:1/".into();
+            Ok(Core::new(db, |_| {}))
+        };
+        let a = make("a")?;
+        let b = make("b")?;
+        let (ea, eb) = tokio::try_join!(start(a.clone()), start(b.clone()))?;
+        let late = Arc::new(Changing::default());
+        attach(
+            &a,
+            &ea,
+            Source::Custom,
+            late.clone(),
+            None,
+            AddrFilter::relay_only(),
+        )?;
+        let ip = timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(v) = eb
+                    .addr()
+                    .ip_addrs()
+                    .copied()
+                    .find(|ip| ip.is_ipv4() && Routes::allowed(ip) && local_candidate(ip))
+                {
+                    break v;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let silent = std::net::UdpSocket::bind(SocketAddr::new(ip.ip(), 0))?;
+        let r = Routes {
+            udp: vec![silent.local_addr()?],
+            tcp: vec![],
+            until: chrono::Utc::now().timestamp() + 120,
+        };
+        let signed = invite::route_link(&b.db().keys.secret, &r, 0)?;
+        let id = a.request(&signed, "")?;
+        let started = Instant::now();
+        timeout(Duration::from_secs(3), async {
+            while !a.timeline(&id).contains("CUSTOM_EMPTY_RECORD") {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        sleep(Duration::from_millis(500)).await;
+        let mut data = EndpointData::default();
+        data.add_ip_addrs(vec![ip]);
+        *late.0.lock().unwrap() = Some(data);
+        a.path_available();
+        let delivered = timeout(Duration::from_secs(5), async {
+            while a.db().status(&id) != Some(Status::Delivered) {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok();
+        let log = a.timeline(&id);
+        println!(
+            "late record elapsed_ms={}\n{log}",
+            started.elapsed().as_millis()
+        );
+        tokio::join!(ea.close(), eb.close());
+        drop((a, b));
+        for _ in 0..100 {
+            if std::fs::remove_dir_all(&root).is_ok() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        ensure!(
+            !root.exists()
+                && delivered
+                && log.contains("CONTACT_RECEIPT")
+                && !log.contains("ATTEMPT_2")
+                && !log.contains("DIAL_ACTION_CHANGED")
+        );
+        Ok(())
     }
     fn mixed() -> EndpointData {
         let mut d = EndpointData::default();
@@ -445,6 +771,89 @@ mod tests {
             last: Default::default(),
         }
     }
+    #[tokio::test]
+    async fn dht_lookup_subscribed_before_initialization() -> Result<()> {
+        let (tx, ready) = tokio::sync::watch::channel(None);
+        let opening = Opening {
+            ready,
+            queued: Mutex::new(None),
+        };
+        let pk = key();
+        let mut first = opening.resolve(pk).unwrap();
+        assert!(
+            timeout(Duration::from_millis(10), first.next())
+                .await
+                .is_err()
+        );
+        opening.publish(&EndpointData::default());
+        opening.publish(&mixed());
+        assert!(opening.queued.lock().unwrap().as_ref().unwrap().has_addrs());
+        let m = Arc::new(Memory {
+            record: mixed(),
+            ..Default::default()
+        });
+        tx.send_replace(Some(m));
+        drop(tx);
+        for mut stream in [first, opening.resolve(pk).unwrap()] {
+            let item = timeout(Duration::from_secs(1), stream.next())
+                .await?
+                .unwrap()
+                .unwrap();
+            assert!(item.endpoint_id() == pk && item.has_addrs());
+        }
+        Ok(())
+    }
+    #[derive(Debug)]
+    struct Stalled;
+    impl AddressLookup for Stalled {
+        fn resolve(
+            &self,
+            _: EndpointId,
+        ) -> Option<BoxStream<'static, Result<Item, lookup::Error>>> {
+            Some(stream::pending().boxed())
+        }
+    }
+    #[tokio::test]
+    async fn stalled_source_does_not_block_next_source() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("pt-sources-{}", uid()));
+        let c = Core::new(Db::load(&dir)?, |_| {});
+        let pk = key();
+        let fast = Arc::new(Memory {
+            record: mixed(),
+            ..Default::default()
+        });
+        for slow in [Source::Dns, Source::Pkarr, Source::Custom, Source::Dht] {
+            let mut failed = service(slow, &fast, Arc::downgrade(&c));
+            failed.resolver = Arc::new(Stalled);
+            let other = if slow == Source::Dns {
+                Source::Dht
+            } else {
+                Source::Dns
+            };
+            *c.routing.services.lock().unwrap() =
+                vec![failed, service(other, &fast, Arc::downgrade(&c))];
+            let result = timeout(Duration::from_millis(500), fresh(&c, &display(pk), pk)).await?;
+            assert_eq!(result.unwrap().id, pk);
+        }
+        drop(c);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+    #[test]
+    fn late_withdrawal_cannot_erase_a_recovered_route() {
+        let m = Arc::new(Memory::default());
+        let svc = service(Source::Pkarr, &m, Weak::new());
+        svc.publish(&mixed());
+        svc.publish(&EndpointData::default());
+        let gap = Arc::downgrade(svc.last.lock().unwrap().as_ref().unwrap());
+        svc.publish(&mixed());
+        assert!(!withdraw_if_current(&svc.last, &gap, m.as_ref()));
+        svc.publish(&EndpointData::default());
+        assert!(!withdraw_if_current(&svc.last, &gap, m.as_ref()));
+        let current = Arc::downgrade(svc.last.lock().unwrap().as_ref().unwrap());
+        assert!(withdraw_if_current(&svc.last, &current, m.as_ref()));
+        assert_eq!(m.writes.lock().unwrap().len(), 3);
+    }
     #[test]
     fn no_empty_startup_or_repeated_publication() {
         for source in [Source::Pkarr, Source::Custom, Source::Dht] {
@@ -457,9 +866,12 @@ mod tests {
             assert!(s.has_submission());
             s.publish(&EndpointData::default());
             let sent = m.writes.lock().unwrap();
-            assert_eq!(sent.len(), if source == Source::Dht { 1 } else { 2 });
+            assert_eq!(sent.len(), 1);
             assert!(sent[0].relay_urls().next().is_some() && sent[0].ip_addrs().next().is_none());
             assert!(!s.has_submission());
+            drop(sent);
+            s.publish(&mixed());
+            assert_eq!(m.writes.lock().unwrap().len(), 2);
         }
     }
     #[tokio::test]

@@ -1,6 +1,6 @@
 # Reporting and verifying security issues
 
-This development tree targets 0.5.0-beta.4. The [internal security review](SECURITY_AUDIT.md) covers beta.4 and preserves the earlier beta.1 findings. Older releases may lack dependency and transfer fixes. There is no supported Stable branch or guaranteed response time yet.
+This development tree targets 0.5.0-beta.5. The [internal security review](SECURITY_AUDIT.md) covers beta.4 and preserves the earlier beta.1 findings. Older releases may lack dependency and transfer fixes. There is no supported Stable branch or guaranteed response time yet.
 
 Check the [repository security page](https://github.com/Bandanuel/PeerTalk/security). If available, use **Report a vulnerability** as described in [GitHub's instructions](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately). Otherwise open an issue asking for a private channel without posting technical details. A dedicated private reporting address and response rota remain pending owner confirmation.
 

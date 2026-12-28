@@ -32,8 +32,8 @@ final class Strings {
             case "contact_id": return ru ? "ID контакта" : "Contact ID";
             case "contact_request_2": return ru ? "Запрос на добавление" : "Contact request";
             case "copy_contact_id": return ru ? "Скопировать ID контакта" : "Copy contact ID";
-            case "copy_invitation": return ru ? "Скопировать приглашение" : "Copy invitation";
-            case "copy_link": return ru ? "Скопировать ссылку для друга" : "Copy friend link";
+            case "copy_invitation": return ru ? "Скопировать сетевое приглашение" : "Copy signed network invitation";
+            case "copy_link": return ru ? "Скопировать ссылку с ID" : "Copy ID link";
             case "copy_my_id": return ru ? "Скопировать мой ID" : "Copy my ID";
             case "copy_report": return ru ? "Скопировать отчёт" : "Copy report";
             case "create": return ru ? "Создать" : "Create";
@@ -119,7 +119,7 @@ final class Strings {
             case "text_copied": return ru ? "Текст скопирован" : "Text copied";
             case "the_selected_profile_will_open_after": return ru ? "После перезапуска откроется выбранный профиль. Текущая история сохранится." : "The selected profile will open after restart. Your current history will be kept.";
             case "the_system_prevented_call_startup": return ru ? "Система не разрешила запуск звонка" : "The system prevented call startup";
-            case "this_invitation_contains_ip_addresses_and": return ru ? "Приглашение содержит IP-адреса и порты. Действует 1 час. Передавайте его только собеседнику." : "This invitation contains IP addresses and ports. Valid for 1 hour. Send it only to your contact.";
+            case "this_invitation_contains_ip_addresses_and": return ru ? "Подписанное приглашение действует 1 час и может содержать IP-адреса и порты. Передавайте только лично." : "Signed invitation, valid for 1 hour. It may contain IP addresses and ports. Share privately.";
             case "this_transfers_your_id_name_and": return ru ? "Это перенос того же ID, имени и аватара. Для нового ID создайте отдельный профиль. Перед восстановлением закройте PeerTalk на предыдущем устройстве. Используйте ID только на одном устройстве." : "This transfers your ID, name and avatar. Create a separate profile for a new ID. Close PeerTalk on the previous device before restoring. Use each ID on only one device.";
             case "try_again": return ru ? "Повторить попытку" : "Try again";
             case "unmute_mic": return ru ? "Вкл. микр." : "Unmute mic";

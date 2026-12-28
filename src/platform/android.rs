@@ -188,6 +188,10 @@ fn command(j: &Value) -> Result<Value> {
             );
         }
         "invite" => return Ok(json!({"text":c.route_link()?})),
+        "invite-status" => {
+            let (status, enabled) = c.invite_status();
+            return Ok(json!({"status":status,"enabled":enabled}));
+        }
         "id-info" => {
             let me = c.db().id();
             let (side, qr) = invite::qr(me)?;

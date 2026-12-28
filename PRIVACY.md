@@ -1,4 +1,4 @@
-# PeerTalk privacy notice · 0.5.0-beta.4
+# PeerTalk privacy notice · 0.5.0-beta.5
 
 [Русский](PRIVACY.ru.md) · [Security contact](SECURITY.md)
 
