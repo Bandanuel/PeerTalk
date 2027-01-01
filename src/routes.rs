@@ -21,6 +21,8 @@ struct Attempt {
     checked: Option<(Instant, EndpointAddr)>,
     updates: Option<tokio::sync::watch::Sender<Option<EndpointAddr>>>,
     tcp_updates: Option<tokio::sync::watch::Sender<Vec<SocketAddr>>>,
+    // One receiver per outstanding initial public lookup in this dial.
+    initial_lookups: Option<tokio::sync::watch::Sender<()>>,
     hinted: bool,
     urgent: bool,
     retry_on_failure: bool,
@@ -63,6 +65,7 @@ impl Routing {
             a.checked = None;
             a.updates = None;
             a.tcp_updates = None;
+            a.initial_lookups = None;
         }
     }
     fn has_dht(&self) -> bool {
@@ -110,6 +113,7 @@ impl Routing {
         self.modify(id, |a| {
             a.updates = None;
             a.tcp_updates = None;
+            a.initial_lookups = None;
             a.retry_on_failure = false;
             a.phase = "";
             a.error = "";
@@ -974,16 +978,7 @@ pub(super) async fn watch(c: &Shared, e: &Endpoint, forced: bool) -> Result<()> 
             {
                 cached.clone()
             } else {
-                let result: Vec<_> = udp
-                    .iter()
-                    .filter(|addr| local_candidate(addr))
-                    .filter_map(|a| {
-                        ports
-                            .iter()
-                            .find(|(v, _)| *v == a.is_ipv4())
-                            .map(|(_, p)| SocketAddr::new(a.ip(), *p))
-                    })
-                    .collect();
+                let result = tcp_hints(udp.iter().copied().filter(local_candidate), &ports);
                 local_ports = Some((udp.clone(), result.clone(), Instant::now()));
                 result
             };
@@ -1144,6 +1139,21 @@ fn local_candidate(a: &SocketAddr) -> bool {
     // Bind only, no packets. This establishes local assignment, not remote reachability.
     std::net::UdpSocket::bind(SocketAddr::new(a.ip(), 0)).is_ok()
 }
+fn tcp_hints(udp: impl IntoIterator<Item = SocketAddr>, ports: &[(bool, u16)]) -> Vec<SocketAddr> {
+    // Two QUIC ports on the same interface map to one TCP listener.
+    // A ticket containing the same socket twice is rejected by the decoder.
+    let mut hints = Vec::new();
+    for a in udp {
+        if let Some((_, port)) = ports.iter().find(|(v, _)| *v == a.is_ipv4()) {
+            let addr = SocketAddr::new(a.ip(), *port);
+            if !hints.contains(&addr) {
+                hints.push(addr);
+            }
+        }
+    }
+    hints
+}
+const TCP_PARALLEL: usize = 4;
 fn candidates(
     h: Routes,
     local: bool,
@@ -1158,9 +1168,8 @@ fn candidates(
     };
     let mut tcp: Vec<_> = h.tcp.into_iter().filter(allowed).collect();
     if !tcp.is_empty() {
-        let offset = (failures as usize * 4) % tcp.len();
+        let offset = (failures as usize * TCP_PARALLEL) % tcp.len();
         tcp.rotate_left(offset);
-        tcp.truncate(4);
     }
     (udp, tcp)
 }
@@ -1232,7 +1241,8 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 .lock()
                 .unwrap()
                 .insert(id.clone(), attempt_id.clone());
-            let upgrade = c.tcp.lock().unwrap().contains_key(&id);
+            let tcp_lost = c.tcp.lock().unwrap().get(&id).map(|t| t.lost.clone());
+            let upgrade = tcp_lost.is_some();
             let mut checked = None;
             let mut failures = 0;
             let mut attempt_no = 0;
@@ -1312,6 +1322,8 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
             let (tcp_tx, mut tcp_rx) = tokio::sync::watch::channel(Vec::new());
             c.routing.modify(&id, |a| {
                 a.hinted = !target.addrs.is_empty();
+                a.initial_lookups = (urgent && !a.hinted && failures == 0)
+                    .then(|| tokio::sync::watch::channel(()).0);
                 a.updates = Some(tx);
                 a.tcp_updates = (!upgrade).then_some(tcp_tx);
             });
@@ -1466,37 +1478,49 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     if has_tcp && prefer_udp {
                         sleep(Duration::from_millis(300)).await;
                     }
-                    // Keep the active TLS batch alive. A freshly verified ticket
-                    // may supply TCP even when the original dial had only UDP.
+                    // Fill vacant slots on every completion and every signed
+                    // update. A silent TLS socket must not block other paths.
                     let mut tried = std::collections::HashSet::new();
+                    let mut queue = std::collections::VecDeque::from(std::mem::take(&mut alt));
+                    let mut jobs = futures_util::stream::FuturesUnordered::new();
                     loop {
-                        alt.retain(|a| tried.len() < 16 && tried.insert(*a));
-                        if !alt.is_empty() {
+                        let idle = jobs.is_empty();
+                        while jobs.len() < TCP_PARALLEL && tried.len() < 16 {
+                            let Some(addr) = queue.pop_front() else { break };
+                            if tried.insert(addr) {
+                                jobs.push(tcp::connect(&c, pk, addr));
+                            }
+                        }
+                        if idle && !jobs.is_empty() {
                             if urgent {
                                 c.routing
                                     .modify(&id, |a| a.phase = crate::i18n::t("request_connect"));
                                 c.changed()
                             }
                             c.trace(&id, "TCP_TLS_START");
-                            let mut jobs = futures_util::stream::FuturesUnordered::new();
-                            for addr in alt {
-                                jobs.push(tcp::connect(&c, pk, addr));
-                            }
-                            while let Some(x) = jobs.next().await {
-                                if let Ok(s) = x {
-                                    c.trace(&id, "TCP_TLS_AUTH_OK");
-                                    return Some(s);
-                                }
-                            }
-                            c.trace(&id, "TCP_TLS_FAILED");
                         }
                         tokio::select! {
                             biased;
+                            Some(result) = jobs.next(), if !jobs.is_empty() => {
+                                if let Ok(s) = result {
+                                    c.trace(&id, "TCP_TLS_AUTH_OK");
+                                    return Some(s);
+                                }
+                                if jobs.is_empty() && (queue.is_empty() || tried.len() == 16) {
+                                    c.trace(&id, "TCP_TLS_FAILED");
+                                }
+                            }
                             Ok(()) = tcp_rx.changed() => {
-                                alt = tcp_rx.borrow_and_update().clone();
+                                for &addr in tcp_rx.borrow_and_update().iter().rev() {
+                                    if !tried.contains(&addr) {
+                                        queue.retain(|a| *a != addr);
+                                        queue.push_front(addr);
+                                    }
+                                }
+                                queue.truncate(16 - tried.len());
                                 c.trace(&id,"TCP_ROUTE_UPDATE");
                             }
-                            _ = quic_failed.notified() => return None,
+                            _ = quic_failed.notified(), if jobs.is_empty() => return None,
                         }
                     }
                 };
@@ -1563,6 +1587,12 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                 let result = tokio::select! {
                     r=timeout(Duration::from_secs(deadline),attempt)=>Some(r),
                     _=generation.changed()=>{c.trace(&id,"DIAL_CANCELLED_NETWORK_CHANGE");None},
+                    // This upgrade omitted TCP only while that exact session
+                    // was alive. Let the normal scheduler use both paths again.
+                    _=async { if let Some(signal) = tcp_lost { signal.notified().await } }, if upgrade => {
+                        c.trace(&id,"QUIC_UPGRADE_TCP_LOST");
+                        None
+                    },
                     _=attempt_id.notified()=>{c.trace(&id,"DIAL_ACTION_CHANGED");None},
                     _=e.closed()=>None,
                 };
@@ -1635,6 +1665,7 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     }
                     a.updates = None;
                     a.tcp_updates = None;
+                    a.initial_lookups = None;
                     if a.retry_on_failure && !ok && !cancelled {
                         a.due = None;
                     }
@@ -1653,6 +1684,9 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
 #[cfg(test)]
 #[path = "contact_lab.rs"]
 mod contact_lab;
+#[cfg(test)]
+#[path = "tcp_recovery_tests.rs"]
+mod tcp_recovery_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1715,6 +1749,21 @@ mod tests {
         assert_eq!(unique_nearby([a].into_iter()).unwrap(), a);
     }
     #[test]
+    fn two_udp_ports_share_one_signed_tcp_hint() -> Result<()> {
+        let udp = vec!["192.0.2.1:4001".parse()?, "192.0.2.1:4002".parse()?];
+        let tcp = tcp_hints(udp.iter().copied(), &[(true, 4010)]);
+        ensure!(tcp.len() == 1);
+        let routes = Routes {
+            udp,
+            tcp,
+            until: chrono::Utc::now().timestamp() + 60,
+        };
+        let secret = iroh::SecretKey::from_bytes(&random());
+        let ticket = invite::route_link(&secret, &routes, 0)?;
+        ensure!(invite::decode(&ticket)?.1 == Some(routes));
+        Ok(())
+    }
+    #[test]
     fn fresh_lookup_keeps_tcp_candidates() -> Result<()> {
         let hints = Routes {
             udp: vec!["192.168.1.1:3333".parse()?],
@@ -1727,9 +1776,10 @@ mod tests {
         let (_, second) = candidates(hints, false, false, 3);
         ensure!(
             udp.is_empty()
-                && first.len() == 4
-                && second.len() == 4
-                && !first.iter().any(|v| second.contains(v))
+                && first.len() == 8
+                && second.len() == 8
+                && first[..4] == second[4..]
+                && first[4..] == second[..4]
         );
         Ok(())
     }

@@ -10,6 +10,7 @@ const TCP_ALPN: &[u8] = b"peertalk/tcp/2";
 pub(super) struct Live {
     pub wake: Arc<Notify>,
     pub stop: Arc<Notify>,
+    pub lost: Arc<Notify>,
     tag: String,
     preferred: bool,
 }
@@ -203,6 +204,7 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     let tag = uid();
     let wake = Arc::new(Notify::new());
     let stop = Arc::new(Notify::new());
+    let lost = Arc::new(Notify::new());
     {
         let mut map = c.tcp.lock().unwrap();
         if map.get(&id).is_some_and(|old| old.preferred || !preferred) {
@@ -214,6 +216,7 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
                 tag: tag.clone(),
                 wake: wake.clone(),
                 stop: stop.clone(),
+                lost: lost.clone(),
                 preferred,
             },
         ) {
@@ -267,6 +270,9 @@ pub(super) async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
         drop(map);
         c.trace(&id, "TCP_TLS_LOST");
         c.routing.lost(&id);
+        // Only a QUIC upgrade for this exact TCP session should yield to
+        // a fresh dial. Replaced sessions must not stop a newer connection.
+        lost.notify_one();
         c.dial.notify_one();
         c.changed();
     }

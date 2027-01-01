@@ -265,33 +265,47 @@ impl Service {
         id: &str,
         scope: &'static str,
     ) -> Option<Result<Item, lookup::Error>> {
+        self.read(pk, id, scope).await.0
+    }
+
+    // The flag identifies a negative answer that may precede publication.
+    // Never retry a rejected record or a transport error on this timer.
+    async fn read(
+        &self,
+        pk: EndpointId,
+        id: &str,
+        scope: &'static str,
+    ) -> (Option<Result<Item, lookup::Error>>, bool) {
         self.event(id, scope, "START");
         let Some(mut stream) = self.resolver.resolve(pk) else {
             self.event(id, scope, "UNAVAILABLE");
-            return None;
+            return (None, false);
         };
         let seconds = if self.source == Source::Dht { 10 } else { 7 };
         let answer = timeout(Duration::from_secs(seconds), stream.next()).await;
         let result = match answer {
             Err(_) => {
                 self.event(id, scope, "TIMEOUT");
-                return None;
+                return (None, false);
             }
             Ok(None) => {
                 self.event(id, scope, "NO_RESULT");
-                return None;
+                return (None, true);
             }
             Ok(Some(Err(err))) => {
-                self.event(id, scope, outcome(&err));
-                return Some(Err(err));
+                let code = outcome(&err);
+                self.event(id, scope, code);
+                return (Some(Err(err)), code == "NOT_FOUND");
             }
             Ok(Some(Ok(item))) => item,
         };
-        let c = self.core.upgrade()?;
+        let Some(c) = self.core.upgrade() else {
+            return (None, false);
+        };
         let addr = match allowed(&c, pk, &result) {
             Err(code) => {
                 self.event(id, scope, code);
-                return None;
+                return (None, code == "EMPTY_RECORD");
             }
             Ok(a) => a,
         };
@@ -318,15 +332,18 @@ impl Service {
         );
         // Never pass a filtered-out transport back to Iroh.
         if addr.addrs.len() == result.addrs().count() {
-            return Some(Ok(result));
+            return (Some(Ok(result)), false);
         }
         let mut data = EndpointData::default();
         data.add_addrs(addr.addrs);
-        Some(Ok(Item::new(
-            lookup::EndpointInfo::from_parts(pk, data),
-            result.provenance(),
-            result.last_updated(),
-        )))
+        (
+            Some(Ok(Item::new(
+                lookup::EndpointInfo::from_parts(pk, data),
+                result.provenance(),
+                result.last_updated(),
+            ))),
+            false,
+        )
     }
 }
 /// Data supplied while a dial with stale hints is already in flight. Keeping
@@ -439,58 +456,89 @@ impl AddressLookup for Service {
             .lock()
             .unwrap()
             .get(&id)
-            .filter(|a| a.urgent && a.attempt <= 3)
-            .map(|a| (a.hinted, a.attempt == 1));
+            .filter(|a| a.urgent && a.updates.is_some() && a.fails < 3)
+            .map(|a| {
+                let group = a.initial_lookups.clone();
+                let initial_read = group.as_ref().map(|tx| tx.subscribe());
+                (a.hinted, a.fails == 0, a.attempt, group, initial_read)
+            });
         drop(core);
         Some(
             stream::once(async move {
-                let initial = service.one(pk, &id, "").await;
+                let (initial, negative) = service.read(pk, &id, "").await;
                 if generation.has_changed().unwrap_or(true) {
                     return None;
                 }
-                let Some((hinted, first)) = active else {
+                let Some((hinted, first, attempt, group, initial_read)) = active else {
                     return initial;
                 };
+                drop(initial_read);
                 if matches!(initial, Some(Ok(_))) {
                     return initial;
                 }
-                // Subscribe before the first request so a notification arriving
-                // during DNS/DHT I/O is not lost. A remote publication can also
-                // arrive with no change to our network. Allow one delayed read
-                // after an empty result on the first hinted dial only.
-                // A bare ID must still be able to return NoAddress immediately.
-                if !hinted && !available.has_changed().unwrap_or(false) {
-                    return initial;
-                }
+                // Iroh constructs every service stream before polling. For
+                // a bare ID, keep an early miss alive only while another
+                // initial read is running. If all miss, return immediately.
+                let mut remote = first && negative && (hinted || group.is_some());
+                let recheck = tokio::time::Instant::now() + Duration::from_secs(3);
                 let until = tokio::time::Instant::now() + Duration::from_secs(12);
                 let mut answer = initial;
                 for pass in 0..2 {
-                    let remote = pass == 0 && hinted && first && answer.is_none();
-                    tokio::select! {
-                        result = available.changed() => if result.is_err() { break; },
-                        _ = sleep(Duration::from_secs(3)), if remote => {},
-                        _ = tokio::time::sleep_until(until) => break,
+                    if !hinted && !remote && !available.has_changed().unwrap_or(false) {
+                        break;
                     }
+                    let delayed = tokio::select! {
+                        biased;
+                        result = available.changed() => if result.is_err() { break; } else { false },
+                        _ = async { if let Some(tx) = &group { tx.closed().await } }, if group.is_some() => break,
+                        _ = tokio::time::sleep_until(recheck), if remote => true,
+                        _ = tokio::time::sleep_until(until) => break,
+                    };
                     let core = service.core.upgrade()?;
                     if generation.has_changed().unwrap_or(true)
                         || core.connected(&id)
+                        || !core.routing.attempts.lock().unwrap().get(&id)
+                            .is_some_and(|a| a.attempt == attempt && a.updates.is_some())
                         || !core.connecting.lock().unwrap().contains_key(&id)
                         || core.db().status(&id) != Some(Status::Pending)
                     {
                         return None;
                     }
                     let relay = !core.routing.home.lock().unwrap().is_empty();
-                    if pass == 1 && !relay {
+                    if pass == 1 && !relay && !delayed {
                         break;
                     }
                     drop(core);
-                    answer = service.one(pk, &id, "UPDATE_").await.or(answer);
+                    let (update, still_negative) = service.read(pk, &id, "UPDATE_").await;
+                    answer = update.or(answer);
+                    remote &= !delayed && still_negative && tokio::time::Instant::now() < recheck;
                     if generation.has_changed().unwrap_or(true) {
                         return None;
                     }
                     // An external UDP address can appear before either relay is
                     // online. Allow one later relay event within the same window.
-                    if !hinted || relay || matches!(answer, Some(Ok(_))) {
+                    if let Some(Ok(item)) = &answer {
+                        // Iroh learns this path from the stream, but an Initial
+                        // sent to the stale hint may still be in backoff. Also
+                        // wake the scheduler's one-shot direct-path retry.
+                        // Preserve any newer ticket supplied by the user.
+                        if hinted && item.ip_addrs().next().is_some() {
+                            let core = service.core.upgrade()?;
+                            let attempts = core.routing.attempts.lock().unwrap();
+                            let current = attempts.get(&id).filter(|a| a.attempt == attempt)?;
+                            if let Some(tx) = &current.updates {
+                                tx.send_if_modified(|latest| {
+                                    if latest.is_some() {
+                                        return false;
+                                    }
+                                    *latest = Some(item.to_endpoint_addr());
+                                    true
+                                });
+                            }
+                        }
+                        break;
+                    }
+                    if (!hinted || relay) && !remote {
                         break;
                     }
                 }
@@ -624,19 +672,45 @@ mod tests {
             )
         }
     }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Late {
+        Signal,
+        Remote,
+        Id,
+        RetryId,
+        Tcp,
+        BusyTls,
+        Fifth,
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn late_record_reaches_existing_dial() -> Result<()> {
-        late_path(true, false).await
+        late_path(Late::Signal).await
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn remote_publication_without_local_event() -> Result<()> {
-        late_path(false, false).await
+        late_path(Late::Remote).await
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn refreshed_tcp_reaches_pending_dial() -> Result<()> {
-        late_path(false, true).await
+        late_path(Late::Tcp).await
     }
-    async fn late_path(signal: bool, refreshed_tcp: bool) -> Result<()> {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn bare_id_late_publication_while_another_source_stalls() -> Result<()> {
+        late_path(Late::Id).await
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn manual_id_retry_restores_discovery_window_after_failures() -> Result<()> {
+        late_path(Late::RetryId).await
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn updated_tcp_does_not_wait_for_stalled_tls() -> Result<()> {
+        late_path(Late::BusyTls).await
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn fifth_tcp_after_four_refusals_in_same_dial() -> Result<()> {
+        late_path(Late::Fifth).await
+    }
+    async fn late_path(case: Late) -> Result<()> {
         // No public service and no mDNS. The only initial UDP destination is
         // a silent socket we own. The same signed ID becomes reachable later.
         let root = std::env::temp_dir().join(format!("pt-late-{}", uid()));
@@ -652,6 +726,17 @@ mod tests {
         let b = make("b")?;
         let (ea, eb) = tokio::try_join!(start(a.clone()), start(b.clone()))?;
         let late = Arc::new(Changing::default());
+        let bare_id = matches!(case, Late::Id | Late::RetryId);
+        if bare_id {
+            attach(
+                &a,
+                &ea,
+                Source::Dns,
+                Arc::new(Stalled),
+                None,
+                AddrFilter::relay_only(),
+            )?;
+        }
         attach(
             &a,
             &ea,
@@ -675,22 +760,57 @@ mod tests {
         })
         .await?;
         let silent = std::net::UdpSocket::bind(SocketAddr::new(ip.ip(), 0))?;
-        let r = Routes {
+        let mut r = Routes {
             udp: vec![silent.local_addr()?],
             tcp: vec![],
             until: chrono::Utc::now().timestamp() + 120,
         };
-        let signed = invite::route_link(&b.db().keys.secret, &r, 0)?;
+        let tcp_case = matches!(case, Late::BusyTls | Late::Tcp | Late::Fifth);
+        let listener = || std::net::TcpListener::bind(SocketAddr::new(ip.ip(), 0));
+        let stalled = listener()?;
+        if case == Late::BusyTls {
+            r.tcp.push(stalled.local_addr()?);
+        }
+        let mut closed = Vec::new();
+        if case == Late::Fifth {
+            for _ in 0..4 {
+                let socket = listener()?;
+                r.tcp.push(socket.local_addr()?);
+                closed.push(socket);
+            }
+            let port = tcp::listen(&b, &eb)
+                .await?
+                .into_iter()
+                .find(|p| p.0)
+                .context("IPv4 listener")?
+                .1;
+            r.tcp.push(SocketAddr::new(ip.ip(), port));
+        }
+        drop(closed);
+        if case == Late::RetryId {
+            a.routing.modify(&display(eb.id()), |prior| {
+                prior.attempt = 5;
+                prior.fails = 5;
+                prior.due = Some(Instant::now() + Duration::from_secs(60));
+            });
+        }
+        let signed = if bare_id {
+            display(eb.id())
+        } else {
+            invite::route_link(&b.db().keys.secret, &r, 0)?
+        };
         let id = a.request(&signed, "")?;
         let started = Instant::now();
         timeout(Duration::from_secs(3), async {
-            while !a.timeline(&id).contains("CUSTOM_EMPTY_RECORD") {
+            while !a.timeline(&id).contains("CUSTOM_EMPTY_RECORD")
+                || (case == Late::BusyTls && !a.timeline(&id).contains("TCP_CONNECTED"))
+            {
                 sleep(Duration::from_millis(10)).await;
             }
         })
         .await?;
         sleep(Duration::from_millis(500)).await;
-        if refreshed_tcp {
+        if matches!(case, Late::Tcp | Late::BusyTls) {
             let port = tcp::listen(&b, &eb)
                 .await?
                 .into_iter()
@@ -701,15 +821,15 @@ mod tests {
             updated.tcp.push(SocketAddr::new(ip.ip(), port));
             let signed = invite::route_link(&b.db().keys.secret, &updated, 0)?;
             ensure!(a.request(&signed, "")? == id);
-        } else {
+        } else if !tcp_case {
             let mut data = EndpointData::default();
             data.add_ip_addrs(vec![ip]);
             *late.0.lock().unwrap() = Some(data);
-            if signal {
+            if case == Late::Signal {
                 a.path_available();
             }
         }
-        let delivered = timeout(Duration::from_secs(7), async {
+        let delivered = timeout(Duration::from_secs(5), async {
             while a.db().status(&id) != Some(Status::Delivered) {
                 sleep(Duration::from_millis(10)).await;
             }
@@ -734,10 +854,12 @@ mod tests {
             !root.exists()
                 && delivered
                 && received
-                && (!refreshed_tcp || log.contains("TCP_TLS_AUTH_OK"))
-                && (refreshed_tcp || log.contains("UPDATE_CUSTOM_IP"))
+                && (!tcp_case || log.contains("TCP_TLS_AUTH_OK"))
+                && (tcp_case || log.contains("UPDATE_CUSTOM_IP"))
+                && (case != Late::BusyTls || !log.contains("TLS_TIMEOUT"))
                 && log.contains("CONTACT_RECEIPT")
-                && !log.contains("ATTEMPT_2")
+                && log.matches("ATTEMPT_").count() == 1
+                && (case != Late::RetryId || log.contains("ATTEMPT_6"))
                 && !log.contains("DIAL_ACTION_CHANGED")
         );
         Ok(())
@@ -802,6 +924,90 @@ mod tests {
             filter: AddrFilter::relay_only(),
             last: Default::default(),
         }
+    }
+    #[tokio::test]
+    async fn empty_id_finishes_as_soon_as_all_sources_finish_or_cancel() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("pt-all-missed-{}", uid()));
+        let c = Core::new(Db::load(&dir)?, |_| {});
+        let pk = key();
+        let id = display(pk);
+        c.routing.modify(&id, |a| {
+            a.urgent = true;
+            a.attempt = 1;
+            a.updates = Some(tokio::sync::watch::channel(None).0);
+            a.initial_lookups = Some(tokio::sync::watch::channel(()).0);
+        });
+        let empty = service(
+            Source::Dht,
+            &Arc::new(Memory::default()),
+            Arc::downgrade(&c),
+        );
+        for cancel in [false, true] {
+            let mut first = empty.resolve(pk).unwrap();
+            let mut second = empty.resolve(pk).unwrap();
+            assert!(
+                timeout(Duration::from_millis(30), first.next())
+                    .await
+                    .is_err()
+            );
+            if !cancel {
+                assert!(
+                    timeout(Duration::from_millis(500), second.next())
+                        .await?
+                        .is_none()
+                );
+            }
+            drop(second);
+            assert!(
+                timeout(Duration::from_millis(500), first.next())
+                    .await?
+                    .is_none()
+            );
+        }
+        assert!(!c.timeline(&id).contains("UPDATE_DHT_START"));
+        drop(c);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+    #[tokio::test]
+    async fn pkarr_only_not_found_is_a_publication_miss() -> Result<()> {
+        // Exercise iroh's HTTP error chain, not a mock error string.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let url = format!("http://{}/", listener.local_addr()?).parse()?;
+        let ep = Endpoint::builder(presets::Minimal).bind().await?;
+        let mut svc = service(Source::Pkarr, &Arc::new(Memory::default()), Weak::new());
+        svc.resolver = Arc::new(PkarrResolver::builder(url).into_address_lookup(&ep)?);
+        for (status, expected, retry) in [
+            ("404 Not Found", "NOT_FOUND", true),
+            ("503 Unavailable", "HTTP_ERROR", false),
+            ("200 OK", "VERIFY_FAILED", false),
+        ] {
+            let respond = async {
+                let (mut socket, _) = listener.accept().await?;
+                let mut request = [0u8; 2048];
+                let mut n = 0;
+                while !request[..n].ends_with(b"\r\n\r\n") {
+                    let size = socket.read(&mut request[n..]).await?;
+                    ensure!(size > 0);
+                    n += size;
+                }
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket.write_all(response.as_bytes()).await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            let (server, (reply, negative)) = timeout(Duration::from_secs(3), async {
+                tokio::join!(respond, svc.read(key(), "", ""))
+            })
+            .await?;
+            server?;
+            let Some(Err(err)) = reply else {
+                anyhow::bail!("expected a Pkarr error")
+            };
+            assert_eq!((outcome(&err), negative), (expected, retry));
+        }
+        ep.close().await;
+        Ok(())
     }
     #[tokio::test]
     async fn dht_lookup_subscribed_before_initialization() -> Result<()> {

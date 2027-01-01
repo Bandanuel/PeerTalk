@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.0-beta.7
+
+- Retry a late publication while other address lookups are still running.
+- Try remaining TCP routes as slots open and restore TCP after a dropped session during a QUIC upgrade.
+- Deduplicate TCP endpoints in signed invitations and detect Android network recovery without an IP change.
+- Public ID discovery is still unreliable. See [measurements and limitations](CONNECTIVITY_FOLLOWUP.md).
+
 ## 0.5.0-beta.6
 
 - Protect existing attachments when a profile database is missing or incomplete.

@@ -34,7 +34,7 @@ fn main() -> Result<()> {
     let mut names = vec!["PeerTalk.exe", "PeerTalk-Setup.exe", "PeerTalk-Source.zip"];
     for extra in [
         "PeerTalk-x86_64.AppImage",
-        "peertalk_0.5.0.beta.6_amd64.deb",
+        "peertalk_0.5.0.beta.7_amd64.deb",
         "PeerTalk-ARM64-test.apk",
     ] {
         if out.join(extra).is_file() {

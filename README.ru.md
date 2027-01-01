@@ -1,6 +1,6 @@
 <img src="ui/logo.svg" width="88" alt="PeerTalk">
 
-# PeerTalk 0.5.0-beta.6
+# PeerTalk 0.5.0-beta.7
 
 [Windows ↔ Debian · First contact](FIRST_CONTACT_INVESTIGATION.md)
 
@@ -26,7 +26,7 @@ PeerTalk — лёгкий мессенджер для друзей. Профил
 | Платформа | Что понадобится |
 | --- | --- |
 | Windows 10/11 x64 | Запустите `PeerTalk-Setup.exe` для установки в учётную запись или положите отдельный `PeerTalk.exe` в доступную для записи папку. Профили установленной и переносной копий лежат отдельно. Windows 10 ещё требует проверки. |
-| Linux x86_64 | glibc 2.35+, ALSA, X11 или Wayland, fontconfig, libxkbcommon, разблокированный Secret Service с `secret-tool`, Zenity или KDialog. Команда для DEB — `sudo apt install ./peertalk_0.5.0.beta.6_amd64.deb`. Для AppImage выполните `chmod +x PeerTalk-x86_64.AppImage` и `./PeerTalk-x86_64.AppImage`. Для демонстрации нужны [дополнительные пакеты](BUILD-0.5.md). |
+| Linux x86_64 | glibc 2.35+, ALSA, X11 или Wayland, fontconfig, libxkbcommon, разблокированный Secret Service с `secret-tool`, Zenity или KDialog. Команда для DEB — `sudo apt install ./peertalk_0.5.0.beta.7_amd64.deb`. Для AppImage выполните `chmod +x PeerTalk-x86_64.AppImage` и `./PeerTalk-x86_64.AppImage`. Для демонстрации нужны [дополнительные пакеты](BUILD-0.5.md). |
 | Android ARM64 | Android 9 или новее. APK с тестовой подписью предназначен для отдельного устройства. Проверьте совместимость подписи перед обновлением. Удаление приложения может уничтожить профиль. Набор мобильных функций отличается от настольного. |
 
 До запуска проверьте [происхождение файла](SECURITY.md). Перед обновлением экспортируйте профиль, полностью закройте приложение через трей и сохраните копию всей папки данных. Удаление установленной версии Windows оставляет профиль на компьютере.

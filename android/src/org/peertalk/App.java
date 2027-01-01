@@ -57,10 +57,12 @@ public final class App extends Application {
             try{
                 ConnectivityManager cm=getSystemService(ConnectivityManager.class);
                 Network network=cm.getActiveNetwork();
-                NetworkState<Network,java.net.InetAddress> state=new NetworkState<>(network);
+                NetworkState<Network> state=new NetworkState<>(network);
                 if(network!=null){
                     LinkProperties lp=cm.getLinkProperties(network);
-                    if(lp!=null)state.properties(network,addresses(lp));
+                    if(lp!=null)state.properties(network,link(lp));
+                    NetworkCapabilities caps=cm.getNetworkCapabilities(network);
+                    if(caps!=null)capabilities(state,network,caps);
                 }
                 cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback(){
                     private boolean scheduled;
@@ -79,7 +81,14 @@ public final class App extends Application {
                     }
                     @Override public void onAvailable(Network net){if(state.available(net))changed();}
                     @Override public void onLinkPropertiesChanged(Network net,LinkProperties properties){
-                        if(state.properties(net,addresses(properties)))changed();
+                        if(state.properties(net,link(properties)))changed();
+                    }
+                    @Override public void onCapabilitiesChanged(Network net,NetworkCapabilities caps){
+                        if(capabilities(state,net,caps))changed();
+                    }
+                    // Delivered on API 29+ when the app's network access changes.
+                    @Override public void onBlockedStatusChanged(Network net,boolean blocked){
+                        if(state.blocked(net,blocked))changed();
                     }
                     @Override public void onLost(Network net){if(state.lost(net))changed();}
                 });
@@ -90,10 +99,17 @@ public final class App extends Application {
         });
     }
     static String networkWarning;
-    static java.util.Set<java.net.InetAddress> addresses(LinkProperties properties){
-        java.util.Set<java.net.InetAddress> result=new java.util.HashSet<>();
-        for(LinkAddress a:properties.getLinkAddresses())result.add(a.getAddress());
-        return result;
+    private static boolean capabilities(NetworkState<Network> state,Network net,NetworkCapabilities caps){
+        return state.capabilities(net,caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED));
+    }
+    private static NetworkState.Link link(LinkProperties properties){
+        java.util.Set<java.net.InetAddress> addresses=new java.util.HashSet<>();
+        for(LinkAddress a:properties.getLinkAddresses())addresses.add(a.getAddress());
+        java.util.Set<RouteInfo> defaults=new java.util.HashSet<>();
+        for(RouteInfo r:properties.getRoutes())if(r.isDefaultRoute())defaults.add(r);
+        return new NetworkState.Link(addresses,defaults,properties.getDnsServers(),
+            properties.isPrivateDnsActive(),properties.getPrivateDnsServerName());
     }
     public byte[] protect(byte[] input,boolean encrypt) throws Exception {
         final String alias="org.peertalk.profile.v1";
