@@ -25,7 +25,7 @@ LangString CollisionMessage ${LANG_ENGLISH} "This folder contains files with the
 LangString CollisionMessage ${LANG_RUSSIAN} "Эта папка содержит одноимённые файлы. Выберите другую папку."
 LangString CannotReplace ${LANG_ENGLISH} "Close PeerTalk and check available space before trying again."
 LangString CannotReplace ${LANG_RUSSIAN} "Закройте PeerTalk и проверьте свободное место перед повторной попыткой."
-VIProductVersion "0.5.0.5"
+VIProductVersion "0.5.0.6"
 VIAddVersionKey ProductName "PeerTalk"
 VIAddVersionKey FileDescription "PeerTalk Setup"
 VIAddVersionKey FileVersion "0.5.0-beta.6"
@@ -50,6 +50,7 @@ Section
   StrCmp $0 "0.5.0-beta.2" install
   StrCmp $0 "0.5.0-beta.3" install
   StrCmp $0 "0.5.0-beta.4" install
+  StrCmp $0 "0.5.0-beta.5" install
   StrCmp $0 "0.5.0-beta.6" install
   IfFileExists "$INSTDIR\PeerTalk.exe" collision
   IfFileExists "$INSTDIR\installed.ini" collision
