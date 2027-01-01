@@ -59,7 +59,7 @@ public final class CallService extends Service {
             if(!ticket.equals(token))return START_NOT_STICKY;
             if("end".equals(cmd))finishCall();
             else if("stopCapture".equals(cmd))stopShare();
-            else if(current(App.run("service"))){
+            else if(projection==null&&current(App.run("service"))){
                 try{foreground(true);capture(i);}
                 catch(Exception ex){stopShare();toast(Strings.t("screen_sharing_denied"));}
             }
@@ -128,6 +128,7 @@ public final class CallService extends Service {
         },new Handler(frames.getLooper()));
         display=projection.createVirtualDisplay("PeerTalk",w,h,m.densityDpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             reader.getSurface(),null,null);
+        if(display==null)throw new IllegalStateException();
         boolean sound=false;
         if(i.getBooleanExtra("sound",false)&&Build.VERSION.SDK_INT>=29){
             try{playback();sound=true;}catch(Exception e){toast(Strings.t("app_audio_capture_unavailable"));}
@@ -149,7 +150,7 @@ public final class CallService extends Service {
             try{while(playback==rec){
                 int n=rec.read(block,0,block.length,AudioRecord.READ_BLOCKING);
                 if(n<=0)break;
-                if(n==960)App.pcm(block);
+                if(n==960&&playback==rec)App.pcm(block);
             }}finally{rec.release();}
         },"AppSound").start();
     }

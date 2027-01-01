@@ -477,14 +477,32 @@ impl Audio {
             .map(|(k, _)| k.clone())
     }
     pub fn incoming_screen(&self, id: &str, n: &[u8; 8]) -> bool {
-        !self.sharing.load(Relaxed)
-            && self.share_owner().as_deref() == Some(id)
-            && self
-                .call
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|v| v.stage == 3 && v.nonce == *n)
+        self.receive_screen(id, n, None)
+    }
+    pub fn receive_screen(
+        &self,
+        id: &str,
+        n: &[u8; 8],
+        frame: Option<(Vec<u8>, u32, u32)>,
+    ) -> bool {
+        // Verify ownership and publish under the same call guard as a stop pulse.
+        let guard = self.call.lock().unwrap();
+        let Some(v) = guard.as_ref().filter(|v| v.stage == 3 && v.nonce == *n) else {
+            return false;
+        };
+        if self.sharing.load(Relaxed)
+            || !v
+                .peers
+                .iter()
+                .find(|(_, p)| p.joined && p.sharing && p.seen.elapsed().as_secs() < 4)
+                .is_some_and(|(k, _)| k == id)
+        {
+            return false;
+        }
+        if let Some(pixels) = frame {
+            *self.latest.lock().unwrap() = Some(pixels);
+        }
+        true
     }
     pub fn destinations(&self) -> Option<([u8; 8], Vec<String>)> {
         let guard = self.call.lock().unwrap();
@@ -552,6 +570,9 @@ impl Audio {
         {
             p.media_link = None;
             p.speaking = false;
+            if p.sharing && !self.sharing.load(Relaxed) {
+                self.latest.lock().unwrap().take();
+            }
             p.sharing = false;
         }
     }
@@ -961,6 +982,9 @@ impl Audio {
         p.deaf = msg.deaf;
         p.speaking = msg.speaking;
         p.seen = Instant::now();
+        if p.sharing && !msg.share && !self.sharing.load(Relaxed) {
+            self.latest.lock().unwrap().take();
+        }
         p.sharing = msg.share;
         v.stage = 3;
         if !v.video {

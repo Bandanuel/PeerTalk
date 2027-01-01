@@ -21,6 +21,7 @@ jobs:
       - run: cargo install cargo-deny --version 0.22.3 --locked
       - run: cargo deny --locked check licenses bans sources
       - run: python3 qa/localize.py --check
+      - run: python3 -m unittest discover -s qa -p test_contact_lab.py
       - run: python3 packaging/inventory.py dist
       - run: cd dist && sha256sum PeerTalk.cdx.json THIRD-PARTY.txt > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -121,7 +122,7 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --target aarch64-linux-android
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.1" "ndk;28.2.13676358"
       - run: bash packaging/android.sh
-      - run: javac -d /tmp/bridge android/src/org/peertalk/CallRequest.java qa/BridgeTest.java && java -cp /tmp/bridge org.peertalk.BridgeTest
+      - run: javac -d /tmp/bridge android/src/org/peertalk/CallRequest.java android/src/org/peertalk/NetworkState.java qa/BridgeTest.java && java -cp /tmp/bridge org.peertalk.BridgeTest
       - run: cd dist && sha256sum *.apk > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

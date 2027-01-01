@@ -53,7 +53,9 @@ def summarize(r, stats):
     if stage=="rebind" and not r.get("port_reserved"):
         stage="stable_port"
     x = {k:r[k] for k in ("index","utc","scope","version","origin","mode","budget_s","warm_s")}
-    x.update(scenario=stage,reapply=r.get("reapply",False),success=r["success"],phase=r["phase"],
+    x.update(scenario=stage,reapply=r.get("reapply",False),success=r["success"] and r.get("recovery",True),
+             first_contact=r.get("first_contact",r["success"]),phase=r["phase"],
+             harness_error=r.get("harness_error"),cleanup_error=r.get("cleanup_error"),
              online_ms=r.get("online_ms"),delivery_ms=r.get("delivery_ms"),
              recovery=r.get("recovery"),recovery_ms=r.get("recovery_ms"),
              after_nat_restore=r.get("recovery_after_return"),
@@ -121,6 +123,8 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("logs",nargs="+",type=Path)
     parser.add_argument("--out",type=Path,default=Path("qa/results"))
+    parser.add_argument("--reviewed-failure",type=int,action="append",default=[],
+        help="Keep a reviewed harness failure as an unsuccessful trial by its index.")
     args=parser.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
     stats=collections.defaultdict(lambda:dict(starts=0,times=[],codes=collections.Counter()))
@@ -131,7 +135,10 @@ def main():
             if r["scenario"]=="suite":
                 continue
             if "harness_error" in r or "cleanup_error" in r:
-                raise ValueError(f"Review harness failure in trial {r['index']}")
+                if r["index"] not in args.reviewed_failure:
+                    raise ValueError(f"Review harness failure in trial {r['index']}")
+                r["success"]=False
+                r["phase"]="harness"
             rows.append(summarize(r,stats))
     rows.sort(key=lambda x:x["index"])
     if len({x["index"] for x in rows})!=len(rows):

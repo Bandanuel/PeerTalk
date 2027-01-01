@@ -93,7 +93,7 @@ pub fn create(root: &Path, backup: Option<&Backup>) -> Result<()> {
     if let Some(b) = backup {
         Keys::create(&dir, &b.seed)?;
     }
-    let mut db = Db::load(&dir)?;
+    let mut db = Db::open_profile(&dir, backup.is_some())?;
     if let Some(b) = backup {
         db.configure(Profile {
             name: b.name.clone(),

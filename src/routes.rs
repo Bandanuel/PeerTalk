@@ -20,6 +20,7 @@ struct Attempt {
     check: &'static str,
     checked: Option<(Instant, EndpointAddr)>,
     updates: Option<tokio::sync::watch::Sender<Option<EndpointAddr>>>,
+    tcp_updates: Option<tokio::sync::watch::Sender<Vec<SocketAddr>>>,
     hinted: bool,
     urgent: bool,
     retry_on_failure: bool,
@@ -61,6 +62,7 @@ impl Routing {
         for a in self.attempts.lock().unwrap().values_mut() {
             a.checked = None;
             a.updates = None;
+            a.tcp_updates = None;
         }
     }
     fn has_dht(&self) -> bool {
@@ -107,6 +109,7 @@ impl Routing {
     pub(super) fn success(&self, id: &str) {
         self.modify(id, |a| {
             a.updates = None;
+            a.tcp_updates = None;
             a.retry_on_failure = false;
             a.phase = "";
             a.error = "";
@@ -231,7 +234,10 @@ impl Core {
     // handshake. Feed paths to that same connection via Iroh's lookup stream.
     // Never abort an authenticated channel just to try a newer hint.
     fn route_update(&self, id: &str, addr: EndpointAddr) {
-        if addr.addrs.is_empty() || self.connected(id) {
+        self.update_paths(id, addr, vec![]);
+    }
+    fn update_paths(&self, id: &str, addr: EndpointAddr, tcp: Vec<SocketAddr>) {
+        if (addr.addrs.is_empty() && tcp.is_empty()) || self.connected(id) {
             return;
         }
         let mut delivered = false;
@@ -239,9 +245,17 @@ impl Core {
             a.due = None;
             a.fails = 0;
             a.retry_on_failure = true;
-            if let Some(tx) = &a.updates {
+            if !addr.addrs.is_empty()
+                && let Some(tx) = &a.updates
+            {
                 delivered = tx.receiver_count() > 0;
                 tx.send_replace(Some(addr));
+            }
+            if !tcp.is_empty()
+                && let Some(tx) = &a.tcp_updates
+            {
+                delivered |= tx.receiver_count() > 0;
+                tx.send_replace(tcp);
             }
         });
         if delivered {
@@ -379,11 +393,8 @@ impl Core {
         let (id, update) = self.db().add_with_update(&target)?;
         let update = update.map(|(pk, h, via)| {
             let mut addr = EndpointAddr::new(pk);
-            for ip in h
-                .udp
-                .into_iter()
-                .filter(|a| !self.mode.lan_only || private(a))
-            {
+            let (udp, tcp) = candidates(h, self.mode.lan_only, false, 0);
+            for ip in udp {
                 addr = addr.with_ip_addr(ip);
             }
             if !self.mode.lan_only
@@ -393,11 +404,11 @@ impl Core {
             {
                 addr = addr.with_relay_url(url);
             }
-            addr
+            (addr, tcp)
         });
         self.trace(&id, "CONTACT_SAVED");
-        if let Some(addr) = update.filter(|v| !v.addrs.is_empty()) {
-            self.route_update(&id, addr);
+        if let Some((addr, tcp)) = update.filter(|(v, t)| !v.addrs.is_empty() || !t.is_empty()) {
+            self.update_paths(&id, addr, tcp);
         } else if self.waiting.lock().unwrap().contains_key(&id)
             && self.db().status(&id) == Some(Status::Accepting)
         {
@@ -1224,8 +1235,10 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
             let upgrade = c.tcp.lock().unwrap().contains_key(&id);
             let mut checked = None;
             let mut failures = 0;
+            let mut attempt_no = 0;
             c.routing.modify(&id, |a| {
                 a.attempt = a.attempt.saturating_add(1);
+                attempt_no = a.attempt;
                 a.urgent = urgent;
                 a.retry_on_failure = false;
                 c.trace_code(&id, &format!("ATTEMPT_{}", a.attempt));
@@ -1296,9 +1309,11 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
             let c = c.clone();
             let e = e.clone();
             let (tx, mut replacements) = tokio::sync::watch::channel(None);
+            let (tcp_tx, mut tcp_rx) = tokio::sync::watch::channel(Vec::new());
             c.routing.modify(&id, |a| {
                 a.hinted = !target.addrs.is_empty();
                 a.updates = Some(tx);
+                a.tcp_updates = (!upgrade).then_some(tcp_tx);
             });
             tokio::spawn(async move {
                 c.changed();
@@ -1446,31 +1461,44 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     Ok::<_, anyhow::Error>(link)
                 };
                 let has_tcp = !alt.is_empty();
+                let quic_failed = Notify::new();
                 let tcp = async {
-                    if alt.is_empty() {
-                        return std::future::pending().await;
-                    }
-                    if prefer_udp {
+                    if has_tcp && prefer_udp {
                         sleep(Duration::from_millis(300)).await;
                     }
-                    if urgent {
-                        c.routing
-                            .modify(&id, |a| a.phase = crate::i18n::t("request_connect"));
-                        c.changed()
-                    }
-                    c.trace(&id, "TCP_TLS_START");
-                    let mut jobs = futures_util::stream::FuturesUnordered::new();
-                    for addr in alt {
-                        jobs.push(tcp::connect(&c, pk, addr));
-                    }
-                    while let Some(x) = jobs.next().await {
-                        if let Ok(s) = x {
-                            c.trace(&id, "TCP_TLS_AUTH_OK");
-                            return Ok(s);
+                    // Keep the active TLS batch alive. A freshly verified ticket
+                    // may supply TCP even when the original dial had only UDP.
+                    let mut tried = std::collections::HashSet::new();
+                    loop {
+                        alt.retain(|a| tried.len() < 16 && tried.insert(*a));
+                        if !alt.is_empty() {
+                            if urgent {
+                                c.routing
+                                    .modify(&id, |a| a.phase = crate::i18n::t("request_connect"));
+                                c.changed()
+                            }
+                            c.trace(&id, "TCP_TLS_START");
+                            let mut jobs = futures_util::stream::FuturesUnordered::new();
+                            for addr in alt {
+                                jobs.push(tcp::connect(&c, pk, addr));
+                            }
+                            while let Some(x) = jobs.next().await {
+                                if let Ok(s) = x {
+                                    c.trace(&id, "TCP_TLS_AUTH_OK");
+                                    return Some(s);
+                                }
+                            }
+                            c.trace(&id, "TCP_TLS_FAILED");
+                        }
+                        tokio::select! {
+                            biased;
+                            Ok(()) = tcp_rx.changed() => {
+                                alt = tcp_rx.borrow_and_update().clone();
+                                c.trace(&id,"TCP_ROUTE_UPDATE");
+                            }
+                            _ = quic_failed.notified() => return None,
                         }
                     }
-                    c.trace(&id, "TCP_TLS_FAILED");
-                    Err(anyhow!(crate::i18n::t("tcp_unavailable")))
                 };
                 // Race only transport authentication. Never send two simultaneous
                 // proposals. A hold/decline is conclusive, a broken exchange isn't.
@@ -1486,11 +1514,15 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     let link = tokio::select! {
                         result=&mut quic=>match result {
                             Ok(link)=>link,
-                            Err(err) if !has_tcp=>return Err(err),
-                            Err(_)=>{c.trace(&id,"QUIC_FALLBACK_TCP");return negotiate_tcp(tcp.await?).await;}
+                            Err(err)=>{
+                                quic_failed.notify_one();
+                                let Some(s) = tcp.await else {return Err(err)};
+                                c.trace(&id,"QUIC_FALLBACK_TCP");
+                                return negotiate_tcp(s).await;
+                            }
                         },
                         result=&mut tcp=>{
-                            if let Ok(s)=result {
+                            if let Some(s)=result {
                                 match negotiate_tcp(s).await{
                                     Ok(chosen)=>return Ok(chosen),
                                     Err(_)=>c.trace(&id,"TCP_CONTACT_FALLBACK_QUIC"),
@@ -1510,13 +1542,14 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     };
                     match result {
                         Ok(stage) => Ok(Selected::Quic(link.clone(), stage)),
-                        Err(err) if !has_tcp => Err(err),
-                        Err(_) => {
-                            c.trace(&id, "QUIC_FALLBACK_TCP");
+                        Err(err) => {
+                            quic_failed.notify_one();
                             let stream = match standby {
-                                Some(r) => r?,
-                                None => tcp.await?,
-                            };
+                                Some(r) => r,
+                                None => tcp.await,
+                            }
+                            .ok_or(err)?;
+                            c.trace(&id, "QUIC_FALLBACK_TCP");
                             negotiate_tcp(stream).await
                         }
                     }
@@ -1597,7 +1630,11 @@ pub(super) async fn scheduler(c: Shared, e: Endpoint) {
                     );
                 }
                 c.routing.modify(&id, |a| {
+                    if a.attempt != attempt_no {
+                        return;
+                    }
                     a.updates = None;
+                    a.tcp_updates = None;
                     if a.retry_on_failure && !ok && !cancelled {
                         a.due = None;
                     }

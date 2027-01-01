@@ -98,6 +98,7 @@ export component Main inherits Window {
     in-out property <string> key6;
     callback act(string);
     callback select(string);
+    callback contact-action(string, string);
     callback item(string,bool,string);
     callback type;
     callback filter;
@@ -255,10 +256,10 @@ export component Main inherits Window {
                                     if focus-buddy.has-focus:Rectangle{border-color:#699343;border-width:1px;}
                                     ta:=TouchArea{mouse-cursor:pointer;clicked=>{root.select(p.id);}}
                                     ContextMenuArea { Menu {
-                                        MenuItem {title:Language.msg-pin_unpin;activated=>{root.select(p.id);root.act("pin");}}
-                                        MenuItem {title:Language.msg-toggle_notifications;activated=>{root.select(p.id);root.act("quiet");}}
-                                        MenuItem {title:p.status>=8?Language.msg-members:Language.msg-verify_key;activated=>{root.select(p.id);root.act("key");}}
-                                        MenuItem {enabled:p.status<8;title:p.status==3?Language.msg-unblock:Language.msg-block;activated=>{root.select(p.id);root.act("block");}}
+                                        MenuItem {title:Language.msg-pin_unpin;activated=>{root.contact-action(p.id,"pin");}}
+                                        MenuItem {title:Language.msg-toggle_notifications;activated=>{root.contact-action(p.id,"quiet");}}
+                                        MenuItem {title:p.status>=8?Language.msg-members:Language.msg-verify_key;activated=>{root.contact-action(p.id,"key");}}
+                                        MenuItem {enabled:p.status<8;title:p.status==3?Language.msg-unblock:Language.msg-block;activated=>{root.contact-action(p.id,"block");}}
                                     }}
                                 }
                             }

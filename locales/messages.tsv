@@ -25,6 +25,9 @@ pin_unpin	Pin / unpin	Закрепить / открепить
 toggle_notifications	Toggle notifications	Уведомления вкл. / выкл.
 members	Members	Участники
 unblock	Unblock	Разблокировать
+unblock_send_request	Unblock this contact and send a new contact request?	Разблокировать собеседника и отправить новую заявку?
+remove_contact_mobile	Remove contact? Your history stays on this device. A new request is required to chat again.	Убрать контакт из списка? История останется на этом устройстве. Для переписки потребуется новая заявка.
+network_watch_failed	Automatic network change detection is unavailable. Retry in Profile.	Не удалось включить отслеживание сети. Повторите подключение в профиле.
 block	Block	Заблокировать
 start_a_conversation	Start a conversation	Начните общение
 add_someone_by_id_or_send	Add someone by ID or send them\nyour own ID.	Добавьте собеседника по ID или отправьте ему\nсвой идентификатор.

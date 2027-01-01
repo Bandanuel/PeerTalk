@@ -16,6 +16,20 @@ public final class BridgeTest {
         check(!new CallRequest("call","null","").valid());
         check(!new CallRequest("call",open,"stale").valid());
         check(!new CallRequest("end",open,"first").valid());
-        System.out.println("PASS Java notice filtering and immutable call requests");
+        NetworkState<String,String> network=new NetworkState<>("wifi");
+        java.util.Set<String> first=java.util.Collections.singleton("local");
+        java.util.Set<String> changed=java.util.Collections.singleton("new");
+        check(!network.properties("wifi",first));
+        check(!network.available("wifi"));
+        check(!network.properties("wifi",first));
+        check(network.properties("wifi",changed));
+        check(!network.properties("wifi",changed));
+        check(network.available("mobile"));
+        check(!network.lost("wifi")&&!network.properties("wifi",first));
+        check(!network.properties("mobile",first));
+        check(network.lost("mobile")&&!network.lost("mobile"));
+        check(network.available("wifi"));
+        check(new NetworkState<String,String>(null).available("wifi"));
+        System.out.println("PASS Java network transitions, notice filtering and immutable call requests");
     }
 }

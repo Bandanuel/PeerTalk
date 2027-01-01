@@ -440,7 +440,7 @@ impl AddressLookup for Service {
             .unwrap()
             .get(&id)
             .filter(|a| a.urgent && a.attempt <= 3)
-            .map(|a| a.hinted);
+            .map(|a| (a.hinted, a.attempt == 1));
         drop(core);
         Some(
             stream::once(async move {
@@ -448,14 +448,16 @@ impl AddressLookup for Service {
                 if generation.has_changed().unwrap_or(true) {
                     return None;
                 }
-                let Some(hinted) = active else {
+                let Some((hinted, first)) = active else {
                     return initial;
                 };
                 if matches!(initial, Some(Ok(_))) {
                     return initial;
                 }
                 // Subscribe before the first request so a notification arriving
-                // during DNS/DHT I/O is not lost. Recheck only on path progress.
+                // during DNS/DHT I/O is not lost. A remote publication can also
+                // arrive with no change to our network. Allow one delayed read
+                // after an empty result on the first hinted dial only.
                 // A bare ID must still be able to return NoAddress immediately.
                 if !hinted && !available.has_changed().unwrap_or(false) {
                     return initial;
@@ -463,11 +465,11 @@ impl AddressLookup for Service {
                 let until = tokio::time::Instant::now() + Duration::from_secs(12);
                 let mut answer = initial;
                 for pass in 0..2 {
-                    if !matches!(
-                        tokio::time::timeout_at(until, available.changed()).await,
-                        Ok(Ok(()))
-                    ) {
-                        break;
+                    let remote = pass == 0 && hinted && first && answer.is_none();
+                    tokio::select! {
+                        result = available.changed() => if result.is_err() { break; },
+                        _ = sleep(Duration::from_secs(3)), if remote => {},
+                        _ = tokio::time::sleep_until(until) => break,
                     }
                     let core = service.core.upgrade()?;
                     if generation.has_changed().unwrap_or(true)
@@ -624,6 +626,17 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn late_record_reaches_existing_dial() -> Result<()> {
+        late_path(true, false).await
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn remote_publication_without_local_event() -> Result<()> {
+        late_path(false, false).await
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn refreshed_tcp_reaches_pending_dial() -> Result<()> {
+        late_path(false, true).await
+    }
+    async fn late_path(signal: bool, refreshed_tcp: bool) -> Result<()> {
         // No public service and no mDNS. The only initial UDP destination is
         // a silent socket we own. The same signed ID becomes reachable later.
         let root = std::env::temp_dir().join(format!("pt-late-{}", uid()));
@@ -677,11 +690,26 @@ mod tests {
         })
         .await?;
         sleep(Duration::from_millis(500)).await;
-        let mut data = EndpointData::default();
-        data.add_ip_addrs(vec![ip]);
-        *late.0.lock().unwrap() = Some(data);
-        a.path_available();
-        let delivered = timeout(Duration::from_secs(5), async {
+        if refreshed_tcp {
+            let port = tcp::listen(&b, &eb)
+                .await?
+                .into_iter()
+                .find(|p| p.0)
+                .context("IPv4 listener")?
+                .1;
+            let mut updated = r;
+            updated.tcp.push(SocketAddr::new(ip.ip(), port));
+            let signed = invite::route_link(&b.db().keys.secret, &updated, 0)?;
+            ensure!(a.request(&signed, "")? == id);
+        } else {
+            let mut data = EndpointData::default();
+            data.add_ip_addrs(vec![ip]);
+            *late.0.lock().unwrap() = Some(data);
+            if signal {
+                a.path_available();
+            }
+        }
+        let delivered = timeout(Duration::from_secs(7), async {
             while a.db().status(&id) != Some(Status::Delivered) {
                 sleep(Duration::from_millis(10)).await;
             }
@@ -689,6 +717,7 @@ mod tests {
         .await
         .is_ok();
         let log = a.timeline(&id);
+        let received = b.db().status(&display(a.db().id())) == Some(Status::Incoming);
         println!(
             "late record elapsed_ms={}\n{log}",
             started.elapsed().as_millis()
@@ -704,6 +733,9 @@ mod tests {
         ensure!(
             !root.exists()
                 && delivered
+                && received
+                && (!refreshed_tcp || log.contains("TCP_TLS_AUTH_OK"))
+                && (refreshed_tcp || log.contains("UPDATE_CUSTOM_IP"))
                 && log.contains("CONTACT_RECEIPT")
                 && !log.contains("ATTEMPT_2")
                 && !log.contains("DIAL_ACTION_CHANGED")

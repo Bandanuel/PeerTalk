@@ -267,9 +267,25 @@ pub struct Db {
 pub mod archive;
 #[path = "profiles.rs"]
 pub mod profiles;
+type SignedRouteUpdate = (EndpointId, Routes, u8);
 impl Db {
     pub fn load(dir: &Path) -> Result<Self> {
-        fs::create_dir_all(dir.join("files"))?;
+        Self::open_profile(dir, false)
+    }
+    // Only the two import paths may intentionally create a new database for
+    // a preinstalled key. Reopening an existing profile must not do that.
+    fn open_profile(dir: &Path, importing: bool) -> Result<Self> {
+        let damaged = crate::i18n::t("damaged_profile_database_restore_a_backup");
+        let files = dir.join("files");
+        fs::create_dir_all(&files)?;
+        let metadata = files.symlink_metadata()?;
+        ensure!(metadata.is_dir() && !metadata.is_symlink(), damaged);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // Directory junctions can redirect orphan cleanup outside the profile.
+            ensure!(metadata.file_attributes() & 0x400 == 0, damaged);
+        }
         let lock = fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -277,14 +293,46 @@ impl Db {
             .open(dir.join("lock"))?;
         fs2::FileExt::try_lock_exclusive(&lock)
             .context(crate::i18n::t("this_profile_is_already_open_check"))?;
-        let keys = Keys::load(dir)?;
+        // SQLite's Unix NOFOLLOW checks every path component. Resolve the
+        // application directory first, but never follow a database symlink.
+        #[cfg(unix)]
+        let path = dir.canonicalize()?.join("peertalk.db");
+        #[cfg(not(unix))]
         let path = dir.join("peertalk.db");
-        ensure!(
-            !path.try_exists()? || path.metadata()?.len() > 0,
-            crate::i18n::t("empty_database_restore_your_original_data")
-        );
-        let sql =
-            Connection::open(&path).context(crate::i18n::t("cannot_open_profile_database"))?;
+        let existing = match path.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(
+                    meta.is_file() && meta.len() > 0,
+                    crate::i18n::t("empty_database_restore_your_original_data")
+                );
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(!importing || !existing, damaged);
+        if !existing {
+            ensure!(
+                (importing || !dir.join("keys.dpapi").try_exists()?)
+                    && fs::read_dir(&files)?.next().is_none()
+                    && !dir.join("peertalk.db-wal").try_exists()?
+                    && !dir.join("peertalk.db-journal").try_exists()?,
+                damaged
+            );
+        }
+        let keys = if importing {
+            Keys::existing(dir)?
+        } else {
+            Keys::load(dir)?
+        };
+        let mut flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        if !existing {
+            flags |= rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let sql = Connection::open_with_flags(&path, flags)
+            .context(crate::i18n::t("cannot_open_profile_database"))?;
+        sql.execute_batch("PRAGMA trusted_schema=OFF")?;
         let integrity = sql
             .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
             .context(crate::i18n::t("damaged_profile_database_restore_a_backup"))?;
@@ -292,23 +340,25 @@ impl Db {
             integrity == "ok",
             crate::i18n::t("damaged_profile_database_restore_a_backup")
         );
+        // A well-formed SQLite file can still be the wrong database. Check
+        // before CREATE IF NOT EXISTS can mask missing tables and before GC.
         sql.execute_batch(
-            "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-768;
-   CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, data BLOB NOT NULL);
-   CREATE TABLE IF NOT EXISTS withdrawn(peer BLOB PRIMARY KEY,revision BLOB NOT NULL);",
+            "PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-768;",
         )?;
         let mut rooms = BTreeMap::new();
         let mut contacts = BTreeMap::new();
         let mut migrated = Vec::new();
-        let mut profile = Profile::default();
-        {
-            let mut s = sql.prepare("SELECT id,data FROM objects")?;
+        let mut profile = if existing {
+            let mut profile = None;
+            let mut s = sql
+                .prepare("SELECT id,data FROM objects")
+                .context(damaged)?;
             let mut rows = s.query([])?;
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
                 let data = open(&keys.key, &id, &row.get::<_, Vec<u8>>(1)?)?;
                 if id == "me" {
-                    profile = serde_json::from_slice(&data)?
+                    profile = Some(serde_json::from_slice::<Profile>(&data)?);
                 } else if id.strip_prefix("g-").is_some_and(valid_uid) {
                     rooms.insert(id, serde_json::from_slice(&data)?);
                 } else {
@@ -330,14 +380,33 @@ impl Db {
                     contacts.insert(id, contact);
                 }
             }
-        }
+            profile.context(damaged)?
+        } else {
+            Profile::default()
+        };
         if profile.tcp_port < 1024 {
             profile.tcp_port = 49152 + (u16::from_le_bytes(random()) % 16384);
         }
         let volatile = !profile.history;
+        if existing {
+            let present = |name: &str| {
+                sql.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+                    [name],
+                    |r| r.get::<_, bool>(0),
+                )
+            };
+            // 0.1.x used only TEMP messages in private mode, before spool.
+            // Profiles with the newer withdrawn table must have BOTH tables.
+            let spool = present("spool")?;
+            ensure!(spool || !present("withdrawn")?, damaged);
+            ensure!(present("msgs")? || (volatile && !spool), damaged);
+        }
         // A TEMP table hides history in private mode. Its triggers mirror only the
         // encrypted, as yet undelivered outbox in the same SQLite transaction.
         sql.execute_batch("BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, data BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS withdrawn(peer BLOB PRIMARY KEY,revision BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS msgs(peer TEXT,uid TEXT,own INTEGER,stamp INTEGER,rev INTEGER,state INTEGER,token TEXT,data BLOB,UNIQUE(peer,uid,own));
             CREATE INDEX IF NOT EXISTS timeline ON msgs(peer);
             CREATE INDEX IF NOT EXISTS msgidx ON msgs(peer,own,state);
@@ -365,7 +434,6 @@ impl Db {
                 "INSERT OR REPLACE INTO main.msgs SELECT * FROM spool; DELETE FROM spool;",
             )?;
         }
-        sql.execute_batch("COMMIT;")?;
         let db = Self {
             dir: dir.into(),
             keys,
@@ -382,6 +450,7 @@ impl Db {
         for id in migrated {
             db.put(&id, &db.contacts[&id])?;
         }
+        db.sql.execute_batch("COMMIT;")?;
         // Reconcile a crash between persisting a departure and pruning its queue.
         for (id, room) in &db.rooms {
             if !room.left.is_empty() {
@@ -542,7 +611,7 @@ impl Db {
     pub(crate) fn add_with_update(
         &mut self,
         s: &str,
-    ) -> Result<(String, Option<(EndpointId, Routes, u8)>)> {
+    ) -> Result<(String, Option<SignedRouteUpdate>)> {
         let (key, route, via) = invite::decode(s)?;
         let id = display(key);
         ensure!(key != self.id(), crate::i18n::t("this_is_your_own_id"));

@@ -19,6 +19,7 @@ import threading
 import time
 
 now = time.monotonic
+_EOF = object()  # JSON null means "no ticket yet", never end of the pipe.
 
 
 class Worker:
@@ -42,13 +43,13 @@ class Worker:
             for line in proc.stdout:
                 if "FC " in line:
                     out.put(json.loads(line.split("FC ", 1)[1]))
-            out.put(None)
+            out.put(_EOF)
         threading.Thread(target=drain, args=(self.proc, self.out), daemon=True).start()
         return self.response()
 
     def response(self):
         value = self.out.get(timeout=15)
-        if value is None:
+        if value is _EOF:
             raise RuntimeError("peer stopped")
         return value
 
@@ -80,11 +81,14 @@ class Farm:
     def call(self, key, op, *args):
         if op == "suite":
             binary = str(Path(self.binaries[args[0]]).resolve())
-            run = subprocess.run([binary,"net::routes::","--test-threads=1"],
+            run = subprocess.run([binary,"net::routes::",
+                "stability_tests::missing_database_never_discards_files_or_identity",
+                "stability_tests::legacy_profile_migrates_but_incomplete_queue_keeps_attachments",
+                "--test-threads=1"],
                 env=dict(os.environ,RUST_MIN_STACK="16777216"),
                 stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=39)
             log=run.stdout.decode("utf8","replace")
-            tests=re.findall(r"^test (net::routes::[\w:]+) \.\.\. (ok|FAILED|ignored)",log,re.M)
+            tests=re.findall(r"^test ((?:net::routes|stability_tests)::[\w:]+) \.\.\. (ok|FAILED|ignored)",log,re.M)
             return dict(ok=run.returncode==0 and bool(tests),tests=dict(tests))
         if op == "new":
             version, mode = args
@@ -293,6 +297,7 @@ def trial(host, guest, index, version, scenario="ab", origin="W", budget=45, sco
         if scenario in ("ab","auto","split"):
             a.call("probe")
         row["success"]=exchange(sent+budget)
+        row["first_contact"]=row["success"]
         if row["success"]:
             row["delivery_ms"]=row["elapsed_ms"]
         if row["success"] and scenario in ("restart","signal","switch"):
@@ -309,6 +314,7 @@ def trial(host, guest, index, version, scenario="ab", origin="W", budget=45, sco
                 raise RuntimeError("switch callback required")
             sent=now()
             row["recovery"]=exchange(sent+budget,False)
+            row["success"]=row["recovery"]
             row["recovery_ms"]=row["elapsed_ms"]
         if scenario in ("ab","auto","split") and not row.get("B"):
             until=sent+min(5.1,budget)

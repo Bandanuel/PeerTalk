@@ -27,6 +27,84 @@ fn peer() -> String {
 }
 
 #[test]
+fn missing_database_never_discards_files_or_identity() -> Result<()> {
+    let root = Scratch::new()?;
+    let mut db = Db::load(&root.0)?;
+    let me = db.id();
+    let id = peer();
+    friend(&mut db, &id)?;
+    let data = b"kept across a failed open";
+    db.attach(&id, "keep.bin".into(), false, data.len() as u64, &data[..])?;
+    let entry = db.history(&id, 1, "")?.pop().unwrap();
+    let attachment = db.file(&entry.token);
+    drop(db);
+    let path = root.0.join("peertalk.db");
+    let saved = root.0.join("detached.db");
+    std::fs::rename(&path, &saved)?;
+    ensure!(Db::load(&root.0).is_err() && !path.exists() && attachment.exists());
+    // Also reject a valid unrelated SQLite database before any orphan cleanup.
+    rusqlite::Connection::open(&path)?.execute_batch("CREATE TABLE other(x)")?;
+    ensure!(Db::load(&root.0).is_err() && attachment.exists());
+    std::fs::remove_file(&path)?;
+    std::fs::rename(&saved, &path)?;
+    let db = Db::load(&root.0)?;
+    let mut recovered = vec![];
+    db.extract(&db.history(&id, 1, "")?.pop().unwrap(), &mut recovered)?;
+    ensure!(db.id() == me && recovered == data);
+    Ok(())
+}
+
+#[test]
+fn legacy_profile_migrates_but_incomplete_queue_keeps_attachments() -> Result<()> {
+    use rusqlite::Connection;
+    use std::fs;
+    for history in [true, false] {
+        let root = Scratch::new()?;
+        let path = root.0.join("peertalk.db");
+        let mut db = Db::load(&root.0)?;
+        let me = db.id();
+        let id = peer();
+        friend(&mut db, &id)?;
+        db.configure(Profile {
+            history,
+            ..db.profile.clone()
+        })?;
+        drop(db);
+        // Reproduce the 0.1.x schema. Private sessions used a TEMP table.
+        let sql = Connection::open(&path)?;
+        sql.execute_batch("DROP TABLE withdrawn; DROP TABLE spool; DROP INDEX timeline;")?;
+        if !history {
+            sql.execute_batch("DROP TABLE msgs;")?;
+        }
+        drop(sql);
+        let db = Db::load(&root.0)?;
+        ensure!(db.id() == me && db.profile.history == history);
+        db.attach(&id, "queue.txt".into(), false, 3, &b"abc"[..])?;
+        let token = db.next(&id)?.unwrap().token;
+        let attachment = db.file(&token);
+        drop(db);
+        let saved = root.0.join("complete.db");
+        fs::copy(&path, &saved)?;
+        for damage in [
+            "DELETE FROM objects WHERE id='me'",
+            "DROP TABLE msgs",
+            "DROP TABLE spool",
+        ] {
+            Connection::open(&path)?.execute_batch(damage)?;
+            let damaged = fs::read(&path)?;
+            ensure!(Db::load(&root.0).is_err() && attachment.exists());
+            ensure!(fs::read(&path)? == damaged);
+            fs::copy(&saved, &path)?;
+        }
+        let db = Db::load(&root.0)?;
+        let mut data = vec![];
+        db.extract(&db.next(&id)?.unwrap(), &mut data)?;
+        ensure!(db.id() == me && data == b"abc");
+    }
+    Ok(())
+}
+
+#[test]
 fn departure_is_not_a_receipt() -> Result<()> {
     let root = Scratch::new()?;
     let mut db = Db::load(&root.0)?;
@@ -171,6 +249,83 @@ fn history_and_replay_10000() -> Result<()> {
         let msg = db.get(&id, &format!("{n:032x}"), false)?.unwrap();
         assert_eq!(msg.body.text, format!("message {n}"));
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "10,000 durable messages through two real local QUIC endpoints"]
+async fn wire_and_receipts_10000() -> Result<()> {
+    let root = Scratch::new()?;
+    let new = |tag: &str| -> Result<Shared> {
+        let mut db = Db::load(&root.0.join(tag))?;
+        db.profile.lan_only = true;
+        db.profile.lan = false;
+        Ok(Core::new(db, |_| {}))
+    };
+    let (a, b) = (new("a")?, new("b")?);
+    let aid = display(a.db().id());
+    let bid = display(b.db().id());
+    ensure!(aid != bid);
+    let (ea, eb) = tokio::try_join!(start(a.clone()), start(b.clone()))?;
+    a.routes.lock().unwrap().insert(bid.clone(), eb.addr());
+    b.routes.lock().unwrap().insert(aid.clone(), ea.addr());
+    friend(&mut a.db(), &bid)?;
+    friend(&mut b.db(), &aid)?;
+    a.retry();
+    b.retry();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !a.mesh(&bid) || !b.mesh(&aid) {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    let begin = Instant::now();
+    let mut elapsed = Vec::new();
+    for batch in 0..100 {
+        let (sender, to) = if batch % 2 == 0 {
+            (&a, &bid)
+        } else {
+            (&b, &aid)
+        };
+        let then = Instant::now();
+        for i in 0..100 {
+            let body = Body::new(format!("wire-{}", 100 * batch + i));
+            ensure!(sender.db().record(to, &body, true, "")?);
+        }
+        sender.wake(to);
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while sender.db().next(to)?.is_some() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        elapsed.push(then.elapsed().as_millis());
+        if batch % 10 == 9 {
+            println!(
+                "acked={} elapsed_ms={}",
+                100 * (batch + 1),
+                begin.elapsed().as_millis()
+            );
+        }
+    }
+    elapsed.sort_unstable();
+    println!(
+        "100-message batches median_ms={} p95_ms={}",
+        (elapsed[49] + elapsed[50]) / 2,
+        elapsed[94]
+    );
+    for (core, id, first) in [(&a, &bid, true), (&b, &aid, false)] {
+        let rows = core.db().history(id, 10001, "")?;
+        ensure!(rows.len() == 10000);
+        for (n, row) in rows.iter().enumerate() {
+            ensure!(
+                row.body.text == format!("wire-{n}") && row.own == ((n / 100 % 2 == 0) == first)
+            );
+            ensure!(!row.own || row.state > 0);
+        }
+    }
+    tokio::join!(ea.close(), eb.close());
     Ok(())
 }
 

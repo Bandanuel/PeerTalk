@@ -172,9 +172,15 @@ def recovery(previous=None):
  a=UI(initial,'accepting');b=UI(initial,'requester')
  try:
   ma=a('state')['mine'];mb=b('state')['mine']
-  a('act','copy');b('act','add');b('key','v','ctrl');b('act','request')
+  if previous:
+   a('act','copy');b('act','add');b('key','v','ctrl')
+  else:
+   b('act','add');b('type',a('test-id')['text'])
+   assert b('state')['parsed']==ma
+  b('act','request')
   a.wait(lambda v:v['peers']==1);a('select')
-  b.wait(lambda v:v['status_text']=='Ожидаем ответа')
+  expected='Ожидаем ответа' if previous else 'Доставлено · ждём принятия'
+  b.wait(lambda v:v['status_text']==expected)
   b.proc.kill();b.proc.wait(timeout=5)
   a('act','accept');v=a('state',delay=.3)
   if previous:
@@ -214,10 +220,12 @@ def incompatible(previous):
 def controls():
  a=UI(EXE,'left');b=UI(EXE,'right')
  try:
-  a('act','invite');assert a('clip')['text'].startswith('PTI2.')
-  b('act','add');b('key','v','ctrl');b("act","request")
+  a.wait(lambda v:v['mine'])
+  signed=a('test-network-link')['text']
+  assert signed.startswith('peertalk://join/')
+  b('act','add');b('type',signed);b("act","request")
   a.wait(lambda v:v['peers']==1);a('select')
-  b.wait(lambda v:v['status_text']=='Ожидаем ответа');b('act','cancel-request')
+  b.wait(lambda v:v['status_text']=='Доставлено · ждём принятия');b('act','cancel-request')
   a.wait(lambda v:v['status']==7)
   b('act','request-again');a.wait(lambda v:v['status']==1)
   a('act','decline');b.wait(lambda v:v['status']==5)
@@ -225,7 +233,8 @@ def controls():
   b('act','accept')
   a.wait(lambda v:v['online']);b.wait(lambda v:v['online'])
   a('act','key');a('act','block');a('act','confirm');a.wait(lambda v:v['status']==3)
-  a('act','block');a.wait(lambda v:v['online'])
+  a('act','block');a.wait(lambda v:v['panel']=='confirm' and v['status']==3)
+  a('act','confirm');a.wait(lambda v:v['online'])
   print("PASS invitation, cancel, renew, decline, reciprocal request, block, unblock")
  finally:a.finish();b.finish()
 

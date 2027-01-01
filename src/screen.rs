@@ -178,7 +178,7 @@ fn capture(
                             stream.write_all(b"PTSC").await?;
                             stream.write_all(data).await?;
                             stream.finish()?;
-                            let _ = stream.stopped().await?;
+                            ensure!(stream.stopped().await?.is_none(), "SCREEN_STREAM_STOPPED");
                             Ok::<_, anyhow::Error>(())
                         })
                         .await

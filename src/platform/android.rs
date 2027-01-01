@@ -178,7 +178,12 @@ fn command(j: &Value) -> Result<Value> {
         }
         "retry" => c.retry(),
         "preview" => return Ok(json!({"text":c.preview_request(text)?})),
-        "contact-id" => return Ok(json!({"text":c.db().copy_id(Some(id))?})),
+        "contact-id" => {
+            let db = c.db();
+            return Ok(
+                json!({"text":db.copy_id(Some(id))?,"blocked":db.status(id)==Some(Status::Blocked)}),
+            );
+        }
         "add" => {
             let k = c.request(text, j["preview"].as_str().unwrap_or_default())?;
             let pending = c.db().status(&k) == Some(Status::Pending);
@@ -218,6 +223,13 @@ fn command(j: &Value) -> Result<Value> {
         "accept" => c.update(id, Status::Friend)?,
         "decline" => c.update(id, Status::Declined)?,
         "block" => c.update(id, Status::Blocked)?,
+        "unblock" => {
+            ensure!(
+                c.db().status(id) == Some(Status::Blocked),
+                crate::i18n::t("contact_already_changed")
+            );
+            c.update(id, Status::Pending)?;
+        }
         "join" => {
             c.db().room_action(id, "join", "")?;
             c.wake(id);
@@ -383,7 +395,7 @@ pub extern "system" fn Java_org_peertalk_App_pixels(
     }
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     for row in b.chunks(stride as usize).take(h as usize) {
-        for px in row.chunks_exact(4).take(w as usize) {
+        for px in row.as_chunks::<4>().0.iter().take(w as usize) {
             rgb.extend_from_slice(&px[..3])
         }
     }

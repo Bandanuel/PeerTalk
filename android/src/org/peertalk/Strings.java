@@ -11,6 +11,8 @@ final class Strings {
             case "app_audio_capture_unavailable": return ru ? "Захват звука приложений недоступен" : "App audio capture unavailable";
             case "audio": return ru ? "Звук" : "Audio";
             case "auto_gain": return ru ? "Автоусиление" : "Auto gain";
+            case "block": return ru ? "Заблокировать" : "Block";
+            case "block_this_person_and_disconnect": return ru ? "Заблокировать собеседника и прервать соединение?" : "Block this person and disconnect?";
             case "blocked": return ru ? "Заблокирован" : "Blocked";
             case "calling": return ru ? "Вызов · " : "Calling · ";
             case "cancel": return ru ? "Отменить" : "Cancel";
@@ -75,6 +77,7 @@ final class Strings {
             case "name_2": return ru ? "Имя" : "Name";
             case "nearby_copy": return ru ? "Скопировать код для общей сети" : "Copy nearby code";
             case "nearby_title": return ru ? "Код для устройств в одной сети" : "Nearby code · same network only";
+            case "network_watch_failed": return ru ? "Не удалось включить отслеживание сети. Повторите подключение в профиле." : "Automatic network change detection is unavailable. Retry in Profile.";
             case "new_group": return ru ? "Новая группа" : "New group";
             case "noise_light": return ru ? "Шум · лёгкое" : "Noise · light";
             case "noise_normal": return ru ? "Шум · стандарт" : "Noise · normal";
@@ -92,6 +95,8 @@ final class Strings {
             case "queued": return ru ? " · В очереди" : " · Queued";
             case "read": return ru ? " · Прочитано" : " · Read";
             case "refresh": return ru ? "Обновить" : "Refresh";
+            case "remove_contact": return ru ? "Удалить контакт" : "Remove contact";
+            case "remove_contact_mobile": return ru ? "Убрать контакт из списка? История останется на этом устройстве. Для переписки потребуется новая заявка." : "Remove contact? Your history stays on this device. A new request is required to chat again.";
             case "reply": return ru ? "Ответить" : "Reply";
             case "request_confirm": return ru ? "Принято · сверяем контакт…" : "Accepted · syncing contact…";
             case "request_receipt": return ru ? "Заявка доставлена. Собеседник ещё не ответил. Можно отменить заявку." : "Delivered · waiting for a decision. You can cancel the request.";
@@ -122,6 +127,8 @@ final class Strings {
             case "this_invitation_contains_ip_addresses_and": return ru ? "Подписанное приглашение действует 1 час и может содержать IP-адреса и порты. Передавайте только лично." : "Signed invitation, valid for 1 hour. It may contain IP addresses and ports. Share privately.";
             case "this_transfers_your_id_name_and": return ru ? "Это перенос того же ID, имени и аватара. Для нового ID создайте отдельный профиль. Перед восстановлением закройте PeerTalk на предыдущем устройстве. Используйте ID только на одном устройстве." : "This transfers your ID, name and avatar. Create a separate profile for a new ID. Close PeerTalk on the previous device before restoring. Use each ID on only one device.";
             case "try_again": return ru ? "Повторить попытку" : "Try again";
+            case "unblock": return ru ? "Разблокировать" : "Unblock";
+            case "unblock_send_request": return ru ? "Разблокировать собеседника и отправить новую заявку?" : "Unblock this contact and send a new contact request?";
             case "unmute_mic": return ru ? "Вкл. микр." : "Unmute mic";
             case "voice_call_in_progress": return ru ? "Идёт голосовой разговор" : "Voice call in progress";
             case "you_will_get_a_new_id": return ru ? "Появится новый ID и пустой список чатов. История и контакты сохранятся в прежнем профиле. Вернуться можно через «Профили»." : "You will get a new ID and an empty chat list. History and contacts stay in the old profile. Switch back under Profiles.";

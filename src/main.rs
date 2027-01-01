@@ -1181,6 +1181,13 @@ impl Ui {
                         self.item(&uid, mine, "confirmed-delete")?;
                     }
                     "block" => c.update(&id, Status::Blocked)?,
+                    "unblock" => {
+                        ensure!(
+                            c.db().status(&id) == Some(Status::Blocked),
+                            crate::i18n::t("contact_already_changed")
+                        );
+                        c.update(&id, Status::Pending)?;
+                    }
                     "remove" => {
                         ensure!(
                             !c.sound.recording(),
@@ -1465,8 +1472,11 @@ impl Ui {
             "block" => {
                 let s = c.db().status(&id);
                 if s == Some(Status::Blocked) {
-                    c.update(&id, Status::Pending)?;
-                    close();
+                    self.ask(
+                        "unblock",
+                        crate::i18n::t("unblock"),
+                        crate::i18n::t("unblock_send_request"),
+                    );
                 } else {
                     self.ask(
                         "block",
@@ -1865,6 +1875,18 @@ fn run() -> Result<()> {
     });
     let a = app.clone();
     u.on_select(move |id| a.report(a.select(id.to_string())));
+    let a = app.clone();
+    u.on_contact_action(move |id, action| {
+        // Selection can fail, e.g. while a voice note is being recorded.
+        // Never apply a context-menu command to the previously open chat.
+        a.report(a.select(id.to_string()).and_then(|_| {
+            ensure!(
+                a.id() == id.as_str(),
+                crate::i18n::t("contact_already_changed")
+            );
+            a.act(action.as_str())
+        }))
+    });
     let a = app.clone();
     u.on_alert(move |text| a.alert(text));
     let a = app.clone();

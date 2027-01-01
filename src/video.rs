@@ -182,18 +182,17 @@ pub async fn incoming(c: &Shared, id: &str, conn: &Connection) -> Result<()> {
         };
         last = std::time::Instant::now();
         if let Some(data) = data.strip_prefix(b"PTSC") {
-            if sharing
-                && let Ok(pixels) = crate::screen::decode(data)
-                && c.sound.incoming_screen(id, &nonce)
-            {
-                *c.sound.latest.lock().unwrap() = Some(pixels);
+            if sharing && let Ok(pixels) = crate::screen::decode(data) {
+                c.sound.receive_screen(id, &nonce, Some(pixels));
             }
             continue;
         }
         if !camera {
             continue;
         }
-        if let Ok(rgb) = read_jpg(&data) {
+        if let Ok(rgb) = read_jpg(&data)
+            && c.sound.video_allowed(id, &nonce)
+        {
             (c.emit)(Event::Video(rgb))
         }
     }

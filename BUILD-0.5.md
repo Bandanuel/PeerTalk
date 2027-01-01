@@ -71,6 +71,14 @@ cmp target/release/peertalk squashfs-root/AppRun
 
 ## Android ARM64
 
+Контракт вызовов и обработку смены сети можно проверить на JDK 17 без телефона. Тест подаёт начальный снимок сети, повторные уведомления, смену адреса и переход между двумя сетями. Уведомления Android и подключение к реальному оператору требуют проверки на устройстве.
+
+```sh
+classes=$(mktemp -d)
+javac -d "$classes" android/src/org/peertalk/CallRequest.java android/src/org/peertalk/NetworkState.java qa/BridgeTest.java
+java -cp "$classes" org.peertalk.BridgeTest
+```
+
 Скрипт packaging/android.sh рассчитан на хост Linux x86_64 с JDK 17, Android SDK, утилитой sdkmanager, переменными ANDROID_HOME и JAVA_HOME. Сбросьте нестандартный CARGO_TARGET_DIR, если он задан.
 
 ```bash

@@ -234,7 +234,7 @@ pub fn prepare(root: &Path, path: &Path, pass: &str) -> Result<Pending> {
     fs::create_dir(&dir)?;
     let guard = Staged(Some(dir.clone()));
     Keys::create_with(&dir, seed.as_slice().try_into()?, key)?;
-    let mut db = Db::load(&dir)?;
+    let mut db = Db::open_profile(&dir, true)?;
     let tx = db.sql.transaction()?;
     tx.execute("DELETE FROM objects", [])?;
     let mut profile = false;

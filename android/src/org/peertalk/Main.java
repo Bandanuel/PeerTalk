@@ -24,6 +24,7 @@ public final class Main extends Activity {
     LinearLayout root,toolbar,content,footer,callBar;
     ScrollView scroll;
     EditText draft;
+    Button sendMessage;
     ImageView screen;
     String peer="",lastCall="",lastRows="",lastError="",captureTicket="";
     CallRequest pending;
@@ -67,9 +68,14 @@ public final class Main extends Activity {
         }
     }
     void send(String cmd,Object... pairs){
+        if(cmd.equals("send")){
+            if(!sendMessage.isEnabled())return;
+            sendMessage.setEnabled(false);
+        }
         App.worker.execute(()->{
             JSONObject r=App.run(cmd,pairs);
             App.ui.post(()->{
+                if(cmd.equals("send"))sendMessage.setEnabled(true);
                 if(!App.failure(r).isEmpty())say(App.failure(r));
                 else if(!App.value(r,"notice").isEmpty())say(App.value(r,"notice"));
                 else if(cmd.equals("send")&&peer.equals(pairs[1])&&draft.getText().toString().equals(pairs[3]))draft.setText("");
@@ -93,7 +99,8 @@ public final class Main extends Activity {
         scroll=new ScrollView(this);content=box(false);scroll.addView(content);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         footer=row(root);draft=input(Strings.t("message_3"));flex(footer,draft);
-        footer.addView(solid(Strings.t("send"),green,()->send("send","id",peer,"text",draft.getText().toString())));
+        sendMessage=solid(Strings.t("send"),green,()->send("send","id",peer,"text",draft.getText().toString()));
+        footer.addView(sendMessage);
         footer.setVisibility(View.GONE);setContentView(root);
         content.addView(text(Strings.t("peertalk_opening_profile"),20,green));
         if(b!=null){
@@ -128,12 +135,15 @@ public final class Main extends Activity {
     @Override public void onPause(){visible=false;App.ui.removeCallbacks(refresh);App.ui.removeCallbacks(frames);super.onPause();}
     @Override public void onBackPressed(){if(peer.isEmpty())super.onBackPressed();else select("");}
     void select(String id){
+        footer.setVisibility(View.GONE);
+        toolbar.removeAllViews();
         peer=id;rev=0;draft.setText("");lastRows="";content.removeAllViews();
         if(!id.isEmpty())send("read","id",id);
     }
     final Runnable refresh=new Runnable(){
         public void run(){
             if(!visible)return;
+            if(App.networkWarning!=null){say(App.networkWarning);App.networkWarning=null;}
             if(App.error!=null){content.removeAllViews();content.addView(text(App.error,16,berry));content.addView(button(Strings.t("profiles"),Main.this::profiles));return;}
             if(App.ready&&!loading){
                 loading=true;
@@ -346,6 +356,24 @@ public final class Main extends Activity {
             .setPositiveButton(own?Strings.t("copy_my_id"):Strings.t("copy_contact_id"),(d,w)->copy(full))
             .setNegativeButton(Strings.t("close"),null).show();
         if(own)nearbyWindow(dialog);
+        else{
+            boolean blocked=contact.optBoolean("blocked");
+            String action=blocked?"unblock":"block";
+            String title=blocked?Strings.t("unblock"):Strings.t("block");
+            panel.addView(button(title,()->{
+                dialog.dismiss();
+                confirmContact(id,action,title,blocked?Strings.t("unblock_send_request"):Strings.t("block_this_person_and_disconnect"));
+            }));
+            if(!blocked)panel.addView(button(Strings.t("remove_contact"),()->{
+                dialog.dismiss();
+                confirmContact(id,"remove",Strings.t("remove_contact"),Strings.t("remove_contact_mobile"));
+            }));
+        }
+    }
+    void confirmContact(String id,String action,String title,String message){
+        new AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton(title,(d,w)->send(action,"id",id))
+            .setNegativeButton(Strings.t("cancel_2"),null).show();
     }
     void diagnostics(String id){
         App.worker.execute(()->{
@@ -547,21 +575,25 @@ public final class Main extends Activity {
         new AlertDialog.Builder(this).setTitle(Strings.t("devices_and_volume")).setView(sv).setPositiveButton(Strings.t("done"),null).show();
     }
     void project(String ticket){
+        if(!captureTicket.isEmpty())return;
         CheckBox audio=new CheckBox(this);audio.setText(Strings.t("share_permitted_app_audio"));audio.setEnabled(Build.VERSION.SDK_INT>=29);
         new AlertDialog.Builder(this).setTitle(Strings.t("share_with_call_participants")).setMessage(Strings.t("hide_personal_information_and_notifications_before"))
           .setView(audio).setPositiveButton(Strings.t("choose_screen"),(d,w)->{
               captureTicket=ticket;systemSound=audio.isChecked();
-              startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),40);
+              try{startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),40);}
+              catch(RuntimeException e){captureTicket="";say(Strings.t("screen_sharing_unavailable"));}
           }).setNegativeButton(Strings.t("cancel_2"),null).show();
     }
     void document(boolean export){
         Intent d=new Intent(export?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
         d.setType(export?"application/octet-stream":"*/*");
-        if(export)d.putExtra(Intent.EXTRA_TITLE,"PeerTalk.ptbackup");startActivityForResult(d,export?41:42);
+        if(export)d.putExtra(Intent.EXTRA_TITLE,"PeerTalk.ptbackup");
+        try{startActivityForResult(d,export?41:42);}
+        catch(RuntimeException e){say(Strings.t("check_file_and_password"));}
     }
     @Override protected void onActivityResult(int code,int status,Intent data){
         super.onActivityResult(code,status,data);
-        if(status!=RESULT_OK||data==null)return;
+        if(status!=RESULT_OK||data==null){if(code==40)captureTicket="";return;}
         if(code==40){
             if(!captureTicket.isEmpty()&&captureTicket.equals(App.value(App.run("service"),"ticket"))){
                 try{startForegroundService(new Intent(this,CallService.class).setAction("capture").putExtra("token",data)

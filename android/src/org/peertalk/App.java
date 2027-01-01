@@ -53,10 +53,16 @@ public final class App extends Application {
                 JSONObject r=new JSONObject(boot(this,getNoBackupFilesDir().getAbsolutePath(),Strings.ru));
                 if(!failure(r).isEmpty()){error=failure(r);return;}
                 ready=true;
+            }catch(Exception e){error=Strings.t("cannot_start_networking_or_open_profile");return;}
+            try{
                 ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+                Network network=cm.getActiveNetwork();
+                NetworkState<Network,java.net.InetAddress> state=new NetworkState<>(network);
+                if(network!=null){
+                    LinkProperties lp=cm.getLinkProperties(network);
+                    if(lp!=null)state.properties(network,addresses(lp));
+                }
                 cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback(){
-                    private Network active;
-                    private java.util.Set<LinkAddress> addresses;
                     private boolean scheduled;
                     private long next;
                     private void changed(){
@@ -71,16 +77,23 @@ public final class App extends Application {
                             },Math.max(900L,next-android.os.SystemClock.uptimeMillis()));
                         });
                     }
-                    @Override public void onAvailable(Network net){active=net;addresses=null;changed();}
+                    @Override public void onAvailable(Network net){if(state.available(net))changed();}
                     @Override public void onLinkPropertiesChanged(Network net,LinkProperties properties){
-                        if(!net.equals(active))return;
-                        java.util.Set<LinkAddress> current=new java.util.HashSet<>(properties.getLinkAddresses());
-                        if(!current.equals(addresses)){addresses=current;changed();}
+                        if(state.properties(net,addresses(properties)))changed();
                     }
-                    @Override public void onLost(Network net){if(net.equals(active)){active=null;addresses=null;changed();}}
+                    @Override public void onLost(Network net){if(state.lost(net))changed();}
                 });
-            }catch(Exception e){error=Strings.t("cannot_start_networking_or_open_profile");}
+            }catch(RuntimeException e){
+                // A callback failure does not close the profile or the Rust endpoint.
+                ui.post(()->networkWarning=Strings.t("network_watch_failed"));
+            }
         });
+    }
+    static String networkWarning;
+    static java.util.Set<java.net.InetAddress> addresses(LinkProperties properties){
+        java.util.Set<java.net.InetAddress> result=new java.util.HashSet<>();
+        for(LinkAddress a:properties.getLinkAddresses())result.add(a.getAddress());
+        return result;
     }
     public byte[] protect(byte[] input,boolean encrypt) throws Exception {
         final String alias="org.peertalk.profile.v1";

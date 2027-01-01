@@ -433,6 +433,9 @@ fn compress(e: &mut OpusEncoder, x: &Frame, quality: u8, loss: u8) -> Result<Vec
         .map_err(|_| anyhow::anyhow!(crate::i18n::t("audio_compression_error")))?;
     Ok(b[..n].to_vec())
 }
+// Ten queued 20 ms packets, plus one scheduling margin. A suspended
+// renderer must not play the previous talk spurt on resume.
+const MAX_PLAYOUT_AGE: Duration = Duration::from_millis(240);
 struct Track {
     arrival: Option<(u32, Instant)>,
     jitter: f32,
@@ -470,6 +473,7 @@ impl Track {
         self.push_at(n, data, Instant::now())
     }
     fn push_at(&mut self, n: u32, data: Vec<u8>, at: Instant) {
+        self.expire(at);
         if self.queue.contains_key(&n) {
             return;
         }
@@ -501,7 +505,21 @@ impl Track {
         self.queue.entry(n).or_insert(data);
         self.age = 0;
     }
+    fn expire(&mut self, now: Instant) {
+        if self
+            .arrival
+            .is_some_and(|(_, last)| now.saturating_duration_since(last) > MAX_PLAYOUT_AGE)
+        {
+            self.queue.clear();
+            self.arrival = None;
+            self.seq = None;
+            self.wait = 0;
+            self.miss = 0;
+            self.stable = 0;
+        }
+    }
     fn mix(&mut self, out: &mut Frame, target: f32) {
+        self.expire(Instant::now());
         self.age = self.age.saturating_add(1);
         if self.seq.is_none() {
             if self.queue.is_empty() {
@@ -738,7 +756,9 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
         }
         let mut mix = [0.; N];
         for item in rx.try_iter().take(64) {
-            if !destinations.iter().any(|(k, _)| *k == item.peer) {
+            if item.at.elapsed() > MAX_PLAYOUT_AGE
+                || !destinations.iter().any(|(k, _)| *k == item.peer)
+            {
                 continue;
             }
             let key = (item.peer, item.system);
@@ -908,6 +928,19 @@ pub(super) fn run(c: &Shared, nonce: [u8; 8], rx: Receiver<Chunk>) -> Result<()>
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn suspended_playout_discards_previous_burst() {
+        let mut track = Track::new().unwrap();
+        let now = Instant::now();
+        let old = now - Duration::from_secs(2);
+        track.push_at(8, vec![1], old);
+        track.mix(&mut [0.; N], 1.);
+        assert!(track.queue.is_empty() && track.seq.is_none());
+        track.push_at(9, vec![1], old);
+        track.push_at(10, vec![2], now);
+        assert_eq!(track.queue.keys().copied().collect::<Vec<_>>(), vec![10]);
+        assert_eq!(track.jitter, 0.);
+    }
     #[test]
     fn dsp_and_loss() {
         std::thread::Builder::new()
