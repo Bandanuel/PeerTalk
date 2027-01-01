@@ -1,6 +1,6 @@
 <img src="ui/logo.svg" width="88" alt="PeerTalk">
 
-# PeerTalk 0.5.0-beta.5
+# PeerTalk 0.5.0-beta.6
 
 [Windows ↔ Debian · First contact](FIRST_CONTACT_INVESTIGATION.md)
 
@@ -24,7 +24,7 @@ PeerTalk is a lightweight native messenger for small groups of friends. Create a
 | Platform | Install and requirements |
 | --- | --- |
 | Windows x64 · Beta | Windows 10/11 target. Run `PeerTalk-Setup.exe` for a per-user installation, or put `PeerTalk.exe` alone in a writable folder. Installer and portable profiles have separate locations. Windows 10 requires separate testing. |
-| Linux x86_64 · Experimental | glibc 2.35+, ALSA, X11 or Wayland, fontconfig, libxkbcommon, unlocked Secret Service with `secret-tool`, Zenity or KDialog. Install with `sudo apt install ./peertalk_0.5.0.beta.5_amd64.deb` or run `chmod +x PeerTalk-x86_64.AppImage` and `./PeerTalk-x86_64.AppImage`. Additional portal and multimedia packages are listed in [Build](BUILD-0.5.md). |
+| Linux x86_64 · Experimental | glibc 2.35+, ALSA, X11 or Wayland, fontconfig, libxkbcommon, unlocked Secret Service with `secret-tool`, Zenity or KDialog. Install with `sudo apt install ./peertalk_0.5.0.beta.6_amd64.deb` or run `chmod +x PeerTalk-x86_64.AppImage` and `./PeerTalk-x86_64.AppImage`. Additional portal and multimedia packages are listed in [Build](BUILD-0.5.md). |
 | Android ARM64 · Experimental | Android 9+ (API 28). For isolated tests only, use the test-signed APK on a spare device. Check the signing identity before an upgrade. Do not uninstall to bypass a signature mismatch. Mobile controls and media support differ from desktop. |
 
 Check origin and [signatures](SECURITY.md) before opening any package. Exit the tray app before upgrading. Preserve the entire profile folder and export an encrypted identity backup first. The installer leaves profile data on disk when removed.

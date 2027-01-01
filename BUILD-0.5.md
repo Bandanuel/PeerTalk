@@ -1,4 +1,4 @@
-# Сборка и проверка PeerTalk 0.5.0-beta.5
+# Сборка и проверка PeerTalk 0.5.0-beta.6
 
 Команды выполняются в каталоге Cargo.toml. Используйте Rust 1.100.1 со стандартными средствами rustfmt и clippy, Python 3.11+ и C/C++ компилятор для целевой платформы. Cargo.lock фиксирует Rust-зависимости. Источники libopus и SpeexDSP находятся в vendor. Сборке нужен доступ к реестрам при первом запуске. Старый файл BUILD.md описывает предыдущие версии.
 
@@ -56,14 +56,14 @@ cargo build --release --locked --bin peertalk
 cargo test --release --locked --bin peertalk
 curl -fLsS -H "Accept: application/octet-stream" https://api.github.com/repos/AppImage/type2-runtime/releases/assets/657374641 -o runtime-x86_64
 python3 packaging/linux.py target/release/peertalk runtime-x86_64 dist
-dpkg-deb --info dist/peertalk_0.5.0.beta.5_amd64.deb
+dpkg-deb --info dist/peertalk_0.5.0.beta.6_amd64.deb
 dist/PeerTalk-x86_64.AppImage --appimage-extract
 cmp target/release/peertalk squashfs-root/AppRun
 ```
 
 Для тестов нужен сеанс D-Bus с разблокированным Secret Service. Используйте отдельную тестовую связку ключей. Для независимой проверки установите в виртуальную среду PySquashfsImage==0.9.0 и запустите python3 qa/linux_packages.py target/release/peertalk runtime-x86_64 dist. Упаковщик проверяет SHA-256 загрузчика AppImage. Если upstream заменит временный артефакт, потребуется сверить новую версию по официальным данным и обновить закреплённую ссылку и хеш.
 
-Для запуска DEB откройте терминал в папке пакета и выполните sudo apt install ./peertalk_0.5.0.beta.5_amd64.deb. Для AppImage выполните chmod +x PeerTalk-x86_64.AppImage и ./PeerTalk-x86_64.AppImage. Без FUSE используйте --appimage-extract-and-run. В AppImage включено приложение, системные службы и библиотеки берутся из ОС.
+Для запуска DEB откройте терминал в папке пакета и выполните sudo apt install ./peertalk_0.5.0.beta.6_amd64.deb. Для AppImage выполните chmod +x PeerTalk-x86_64.AppImage и ./PeerTalk-x86_64.AppImage. Без FUSE используйте --appimage-extract-and-run. В AppImage включено приложение, системные службы и библиотеки берутся из ОС.
 
 - Обязательны ALSA, fontconfig, libxkbcommon, графическая сессия и secret-tool с работающим Secret Service. Для диалогов установите zenity или kdialog.
 - Для трея нужны gdbus и StatusNotifierWatcher, для уведомлений notify-send. При отсутствии трея закрытие завершает приложение.
@@ -87,7 +87,7 @@ sdkmanager "platforms;android-35" "build-tools;35.0.1" "ndk;28.2.13676358"
 bash packaging/android.sh
 ```
 
-Используются clang для API 28, AAudio, Java 8 bytecode, compile/target SDK 35, версия пакета 504. packaging/android.py проверяет SHA-256 зависимостей Kotlin и rustls, наличие классов DEX, выравнивание и подпись. По умолчанию создаётся временный тестовый ключ. Сборки с разными ключами нельзя поставить поверх друг друга. Экспортируйте профиль перед удалением. Для повторной локальной сборки укажите PT_ANDROID_TEST_KEY с приватным PKCS12 вне репозитория и PT_TEST_STORE_PASS через защищённое окружение. Не добавляйте эти данные в исходники, конфигурацию CI или архивы.
+Используются clang для API 28, AAudio, Java 8 bytecode, compile/target SDK 35, версия пакета 505. packaging/android.py проверяет SHA-256 зависимостей Kotlin и rustls, наличие классов DEX, выравнивание и подпись. По умолчанию создаётся временный тестовый ключ. Сборки с разными ключами нельзя поставить поверх друг друга. Экспортируйте профиль перед удалением. Для повторной локальной сборки укажите PT_ANDROID_TEST_KEY с приватным PKCS12 вне репозитория и PT_TEST_STORE_PASS через защищённое окружение. Не добавляйте эти данные в исходники, конфигурацию CI или архивы.
 
 ## Аудиозаписи, аудит и подписи
 

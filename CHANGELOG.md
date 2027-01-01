@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.0-beta.6
+
+- Protect existing attachments when a profile database is missing or incomplete.
+- Accept newly signed TCP candidates during a pending dial and recheck delayed discovery records.
+- Improve Android network transitions, sharing shutdown and audio playback after pauses.
+- Update Linux D-Bus dependencies. Public-ID discovery remains unreliable. See COMPREHENSIVE_REVIEW.md.
+
 ## 0.5.0-beta.5
 
 - Register DHT before the first lookup and feed route updates to pending connections.

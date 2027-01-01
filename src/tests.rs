@@ -290,7 +290,7 @@ fn signed_packages() -> Result<()> {
         "PeerTalk-Setup.exe",
         "PeerTalk-Source.zip",
         "PeerTalk-x86_64.AppImage",
-        "peertalk_0.5.0.beta.5_amd64.deb",
+        "peertalk_0.5.0.beta.6_amd64.deb",
         "PeerTalk-ARM64-test.apk",
     ] {
         let binary = source.join(name);
@@ -485,7 +485,7 @@ fn language_version_and_reporting() -> Result<()> {
     assert!(accepted_version(env!("CARGO_PKG_VERSION"))?);
     assert!(!accepted_version("0.4.1")? && !accepted_version("0.5.0-alpha.7")?);
     assert!(!accepted_version("0.5.0-beta.3")?);
-    assert!(accepted_version("0.5.0")? && accepted_version("0.5.0-beta.5")?);
+    assert!(accepted_version("0.5.0")? && accepted_version("0.5.0-beta.6")?);
     assert!(accepted_version("0.5.0-01").is_err());
     Ok(())
 }
